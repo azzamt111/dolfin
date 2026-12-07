@@ -1,8 +1,14 @@
-# DOL and DOL-Fin
+# DOL-Fin
 
-DOL (Data Oriented Language) is a proposed forward-only, immutable dataflow
-language. DOL-Fin is its finance-focused compiler and server-side framework.
-The command-line tool is named `dolfin`.
+DOL (Data Oriented Language) is a forward-only, immutable dataflow language for
+auditable financial computation. DOL-Fin is the compiler and framework that
+implements the language. Its command-line tool is named `dolfin`.
+
+This is the source repository for the DOL language and DOL-Fin framework,
+including the language specification, compiler, Go code-generation backend,
+runtime, server-side rendering, and audit tooling. Applications built with
+DOL-Fin live in their own application repositories. For example, `my_app` is
+an application that consumes this framework; it is not this repository.
 
 ## Language direction
 
@@ -22,7 +28,8 @@ and invokes the Go toolchain to produce one native application binary. The
 runtime does not interpret `.dol` files, and each `.dol` file is not compiled
 into a separate binary.
 
-## Project status
+## Implementation status
 
-This repository is a starter. The language architecture and initial grammar
-are being designed; compiler and runtime implementation have not started.
+The language and framework are in early development. `paper.pdf` is the
+research basis for the dataflow model. Compiler, runtime, and framework source
+are developed in this repository; DOL-Fin application projects are separate.
