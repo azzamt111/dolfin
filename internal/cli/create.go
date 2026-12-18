@@ -32,6 +32,7 @@ func CreateApp(baseDir, appName string) (string, error) {
 	dirs := []string{
 		filepath.Join(root, "cmd"),
 		filepath.Join(root, "enbase"),
+		filepath.Join(root, "app", "login_page"),
 		filepath.Join(root, "app", "home_page"),
 		filepath.Join(root, "app", "loans_page", "[userID]"),
 	}
@@ -58,6 +59,7 @@ func starterTemplates(appName string) []templateFile {
 			content: `# Copy to .env (gitignored) and fill in your local secrets.
 ENBASE_PASSWORD=change_me_local_password
 ENBASE_MASTER_KEY=change_me_local_master_key
+DOLFIN_SESSION_SECRET=change_me_local_session_secret
 ENBASE_API_KEY=
 ENBASE_USER=
 `,
@@ -66,6 +68,7 @@ ENBASE_USER=
 			relPath: ".gitignore",
 			content: `.env
 cmd/build/
+enbase/data.enbase
 `,
 		},
 		{
@@ -77,11 +80,14 @@ enbase:
   master_key_env: ENBASE_MASTER_KEY
 
   local:
+    # Storage driver: "postgres" (Stage B PostgreSQL) | "file" (Stage A embedded file)
+    driver: file
     host: 127.0.0.1
     port: 5432
     database: {{APP_NAME}}_enbase
     user: dolfin_dev
     password_env: ENBASE_PASSWORD
+    sslmode: disable
 
   online:
     endpoint: ""          # e.g. https://enbase.example.com
@@ -95,6 +101,92 @@ enbase:
     user_env: ENBASE_USER
     password_env: ENBASE_PASSWORD
     password_file: ""     # optional mounted secret file (e.g. /run/secrets/enbase_password)
+`, "{{APP_NAME}}", appName),
+		},
+		{
+			relPath: filepath.Join("enbase", "schema.yaml"),
+			content: `# enbase/schema.yaml - Typed encrypted schema for DOL-Fin
+tables:
+  auth_users:
+    columns:
+      id:           { type: string,  primary_key: true }
+      tenantId:     { type: string,  encrypted: false }
+      email:        { type: string,  encrypted: false }
+      passwordHash: { type: string,  encrypted: true }
+
+  users:
+    columns:
+      id:        { type: string,  primary_key: true }
+      name:      { type: string,  encrypted: true }
+      address:   { type: string,  encrypted: true }
+
+  loans:
+    columns:
+      id:        { type: string,  primary_key: true }
+      userId:    { type: string,  encrypted: false }
+      amount:    { type: decimal, encrypted: true }
+      rate:      { type: decimal, encrypted: true }
+      status:    { type: string,  encrypted: true }
+      createdAt: { type: string,  encrypted: false }
+`,
+		},
+		{
+			relPath: filepath.Join("app", "login_page", "email_input.dol"),
+			content: `import element
+
+// Optional: controls display/placeholder on page load / reload only (no onSubmit).
+element.get("email_input").onRender(() {
+     "Enter your email".render();
+});
+`,
+		},
+		{
+			relPath: filepath.Join("app", "login_page", "login_button.dol"),
+			content: `import element
+import enbase as en
+import middleware as md
+
+// Optional: controls button display on page load / reload only.
+element.get("login_button").onRender(() {
+     "Sign In".render();
+});
+
+// Execution pipeline: .form("login_form") binds all fields flagged with form="login_form".
+element.get("login_button").form("login_form").onClick(() {
+     element.get("email_input").value().trim().forwardAs(userEmail);
+     element.get("password_input").value().forwardAs(rawPassword);
+
+     md.authenticate(en, userEmail, rawPassword)
+          .onFail("Invalid email or password")
+          .logAudit("Failed login attempt")
+          .forwardToElement("login_error")
+          .forwardAs(userSession);
+
+     md.setSession(userSession);
+     md.redirect("/home_page");
+});
+`,
+		},
+		{
+			relPath: filepath.Join("app", "login_page", "index.html"),
+			content: strings.ReplaceAll(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Login - {{APP_NAME}}</title>
+</head>
+<body>
+  <main>
+    <h1>Sign In</h1>
+    <form id="login_form">
+      <input id="email_input" type="email" form="login_form" placeholder="Email" />
+      <input id="password_input" type="password" form="login_form" placeholder="Password" />
+      <p id="login_error"></p>
+      <button id="login_button" type="button" form="login_form">Sign In</button>
+    </form>
+  </main>
+</body>
+</html>
 `, "{{APP_NAME}}", appName),
 		},
 		{

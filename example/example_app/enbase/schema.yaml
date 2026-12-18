@@ -1,0 +1,16 @@
+# enbase/schema.yaml - Typed encrypted schema for DOL-Fin
+tables:
+  users:
+    columns:
+      id:        { type: string,  primary_key: true }
+      name:      { type: string,  encrypted: true }
+      address:   { type: string,  encrypted: true }
+
+  loans:
+    columns:
+      id:        { type: string,  primary_key: true }
+      userId:    { type: string,  encrypted: false }
+      amount:    { type: decimal, encrypted: true }
+      rate:      { type: decimal, encrypted: true }
+      status:    { type: string,  encrypted: true }
+      createdAt: { type: string,  encrypted: false }

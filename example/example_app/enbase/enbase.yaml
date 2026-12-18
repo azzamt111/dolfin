@@ -1,0 +1,28 @@
+# enbase/enbase.yaml - DOL-Fin Encrypted Database configuration
+enbase:
+  # Target mode: "local" | "online" | "namespace"
+  mode: local
+  master_key_env: ENBASE_MASTER_KEY
+
+  local:
+    # Storage driver: "postgres" (Stage B PostgreSQL) | "file" (Stage A embedded file)
+    driver: file
+    host: 127.0.0.1
+    port: 5432
+    database: example_app_enbase
+    user: dolfin_dev
+    password_env: ENBASE_PASSWORD
+    sslmode: disable
+
+  online:
+    endpoint: ""          # e.g. https://enbase.example.com
+    project_id: ""
+    api_key_env: ENBASE_API_KEY
+
+  namespace:
+    name: ""              # e.g. finance-prod
+    service: ""           # e.g. enbase-primary
+    port: 5432
+    user_env: ENBASE_USER
+    password_env: ENBASE_PASSWORD
+    password_file: ""     # optional mounted secret file (e.g. /run/secrets/enbase_password)

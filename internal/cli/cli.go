@@ -36,6 +36,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\nNext steps:\n  cd %s\n", args[1])
 		return 0
 
+	case "enbase":
+		return runEnbase(args[1:], stdout, stderr)
+
 	case "version", "-v", "--version":
 		fmt.Fprintf(stdout, "dolfin %s\n", Version)
 		return 0
@@ -56,6 +59,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  dolfin create <app_name>   Scaffold a new DOL-Fin application")
+	fmt.Fprintln(w, "  dolfin enbase <command>    Manage local enbase storage (init, status)")
 	fmt.Fprintln(w, "  dolfin version             Print the dolfin version")
 	fmt.Fprintln(w, "  dolfin help                Show this help message")
 }

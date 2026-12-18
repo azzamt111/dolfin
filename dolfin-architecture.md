@@ -36,7 +36,8 @@ my_app/
 ├── .gitignore
 ├── cmd/
 ├── enbase/
-│   └── enbase.yaml
+│   ├── enbase.yaml
+│   └── schema.yaml
 └── app/
     ├── home_page/
     │   ├── user_name.dol
@@ -53,7 +54,7 @@ my_app/
 Key structural conventions:
 - **`.env.example` & `.gitignore`**: Template for environment-provided secrets (such as `ENBASE_PASSWORD` and `ENBASE_MASTER_KEY`), with `.env` and `cmd/build/` excluded from version control.
 - **`cmd/`**: Application entrypoint and bootstrap layer for compiling the single native Go binary.
-- **`enbase/enbase.yaml`**: Configuration manifest declaring which `enbase` instance the application targets (`local`, `online`, or a live `enbase` in a specific namespace) and which environment variables supply its credentials.
+- **`enbase/enbase.yaml` & `enbase/schema.yaml`**: Configuration manifest declaring which `enbase` instance the application targets (`local`, `online`, or a live `enbase` in a specific namespace), which environment variables supply its credentials, and the typed encrypted table/column schema validated by the compiler.
 - **`app/`**: File-system routing root.
   - Static route segments map directly to directory names (e.g., `app/home_page/`).
   - Dynamic route segments use bracket syntax (e.g., `app/loans_page/[userID]/`).
@@ -148,7 +149,8 @@ my_app/
 │       └── frontend/
 │           └── app_<uuid>.html       # Compiled frontend HTML artifact paired by the same UUID
 ├── enbase/
-│   └── enbase.yaml
+│   ├── enbase.yaml
+│   └── schema.yaml
 └── app/
     ├── home_page/
     │   ├── user_name.dol
@@ -228,7 +230,7 @@ element.get("approve_loan").onClick(() {
 program         = { import_stmt } { element_hook } ;
 import_stmt     = "import" IDENT [ "as" IDENT ] ;
 
-element_hook    = "element" "." "get" "(" STRING ")" "." hook_name "(" "(" ")" "{" { pipeline_stmt } "}" ")" ";" ;
+element_hook    = "element" "." "get" "(" STRING ")" [ "." "form" "(" STRING ")" ] "." hook_name "(" "(" ")" "{" { pipeline_stmt } "}" ")" ";" ;
 hook_name       = "onRender" | "onClick" ;
 
 pipeline_stmt   = expr ";" ;
@@ -323,11 +325,13 @@ enbase:
   master_key_env: ENBASE_MASTER_KEY
 
   local:
+    driver: file          # "postgres" (Stage B) | "file" (Stage A local prototype)
     host: 127.0.0.1
     port: 5432
     database: my_app_enbase
     user: dolfin_dev
     password_env: ENBASE_PASSWORD
+    sslmode: disable
 
   online:
     endpoint: ""          # e.g. https://enbase.example.com
@@ -349,6 +353,229 @@ enbase:
 - **Local development:** Developers copy `.env.example` to `.env` (gitignored) and populate `ENBASE_PASSWORD` and `ENBASE_MASTER_KEY`.
 - **Online & Namespace deployments:** The compiled Go backend (`cmd/build/backend/app_<uuid>`) reads the referenced environment variables (or mounted `password_file`) at startup from the host/Kubernetes secret store—never baking credentials into the binary.
 - At build time (`dolfin build`), the compiler validates `enbase/enbase.yaml` structure and target mode before generating the Go backend.
+
+### 4.7 Schema Definition (`enbase/schema.yaml`)
+
+Alongside `enbase/enbase.yaml`, each application declares its typed tables, columns, and encryption policies in **`enbase/schema.yaml`**. The `dolfin` compiler uses this schema to statically validate every `.<table>.<column>` reference in `.dol` files prior to code generation.
+
+```yaml
+# enbase/schema.yaml — Typed encrypted schema for DOL-Fin
+tables:
+  users:
+    columns:
+      id:        { type: string,  primary_key: true }
+      name:      { type: string,  encrypted: true }
+      address:   { type: string,  encrypted: true }
+
+  loans:
+    columns:
+      id:        { type: string,  primary_key: true }
+      userId:    { type: string,  encrypted: false }
+      amount:    { type: decimal, encrypted: true }
+      rate:      { type: decimal, encrypted: true }
+      status:    { type: string,  encrypted: true }
+      createdAt: { type: string,  encrypted: false }
+```
+
+Supported primitive column types align directly with DOL's semantic domain $\mathcal{V} = \mathbb{D} \cup \mathbb{S} \cup \mathbb{B} \cup \{\bot\}$ (`decimal`, `string`, `bool`—never IEEE 754 binary floats).
+
+### 4.8 Prototypical Engine Contract (`internal/enbase/`)
+
+To keep the compiler, generated Go backend (`app_<uuid>`), and storage engine cleanly decoupled, `dolfin` implements a unified `enbase` engine contract under `internal/enbase/`:
+
+1. **Config & Env Resolution (`enbase.Open`):** Loads `enbase/enbase.yaml` and `enbase/schema.yaml`, and resolves credentials (`ENBASE_PASSWORD`, `ENBASE_MASTER_KEY`, `ENBASE_API_KEY`) from `.env` or host environment variables.
+2. **Session-Scoped AES-256-GCM Encryption (`db.Decrypt(userSession)`):**
+   - Validates the active `userSession` and derives a session/tenant-scoped decryption context from `ENBASE_MASTER_KEY`.
+   - Columns marked `encrypted: true` are stored exclusively as authenticated ciphertext (AES-256-GCM nonce + ciphertext) at rest and decrypted only inside an authorized `Decrypt(userSession)` scope.
+3. **DOL-Native Typed Query API (Zero Raw SQL):**
+   - Exposes chained query builders mirroring `.dol` syntax (`Decrypt(session).Table("loans").Column("amount").Where("createdAt", ...)`).
+   - Enforces **strict scalar cardinality**: 0 matches returns the empty sentinel $\bot$ (`ErrEmpty`, eligible for `.orDefault(...).logAudit(...)`); >1 matches raises a deterministic `ErrCardinalityViolation`.
+   - Enforces **exact decimal values ($\mathbb{D}$)** for all `decimal` columns.
+4. **Append-Only Audit Hook ($\mathcal{A}$):** Every `Decrypt`, query, write/mutation, and fallback event emits a structured, timestamped audit record.
+
+### 4.9 Two-Stage Storage Evolution & CLI Commands
+
+`internal/enbase/` uses a pluggable `StorageBackend` interface (`PutRow`, `ScanRows`, `UpdateRow`) behind the same engine contract so development proceeds cleanly chop-by-chop without throwing away code when transitioning to PostgreSQL:
+
+- **Stage A — Embedded Local Encrypted Prototype *(Selected for Prototype)*:**
+  - Pure-Go local encrypted file store (`enbase/data.enbase`, gitignored) using only the Go standard library (`crypto/aes`, `crypto/cipher`, `crypto/sha256`, `crypto/rand`).
+  - Real AES-256-GCM encryption at rest with per-value random 96-bit nonces and authenticated associated data (AAD binding ciphertext to its `tenant/user + table + column`), schema validation from `enbase/schema.yaml`, exact decimal enforcement, strict scalar cardinality, and append-only audit logging ($\mathcal{A}$).
+  - Requires zero external services so `dolfin` and sample apps can be developed, tested, and verified end-to-end immediately.
+- **Stage B — PostgreSQL-Backed `enbase` (`postgres_store.go`) & Modified PostgreSQL Evolution *(Implemented)*:**
+  - Implements `StorageBackend` + `AuditPersister` over PostgreSQL (`github.com/lib/pq`) for `local` (`driver: postgres`), `online`, and `namespace` modes.
+  - Maps `encrypted: true` columns to **`BYTEA`** (storing raw AES-256-GCM ciphertext bytes), unencrypted `decimal` columns to exact **`NUMERIC`**, and persists DOL's append-only audit log $\mathcal{A}$ into **`_enbase_audit_log`** with ACID `sql.Tx` updates (`SELECT ... FOR UPDATE`).
+  - Evolves cleanly into DOL-Fin's dedicated modified PostgreSQL engine (custom extensions / storage hooks) without changing `.dol` syntax, `enbase/enbase.yaml`, or `enbase/schema.yaml`.
+
+#### Prototype Package Layout (`internal/enbase/`)
+
+```text
+internal/enbase/
+├── config.go               # Loads enbase/enbase.yaml + .env / env vars (ENBASE_PASSWORD, ENBASE_MASTER_KEY)
+├── schema.go               # Loads enbase/schema.yaml; validates table/column names & types (decimal|string|bool)
+├── crypto.go               # AES-256-GCM column encryption with random nonces + session-scoped key derivation
+├── store.go                # Pluggable StorageBackend & AuditPersister interfaces
+├── local_store.go          # Stage A on-disk encrypted store (enbase/data.enbase)
+├── postgres_store.go       # Stage B PostgreSQL store (BYTEA, NUMERIC, ACID tx, _enbase_audit_log)
+├── engine.go               # Open(), Decrypt(session), Table().Column().Where().Scalar()/Update(), audit log A
+├── enbase_test.go          # Stage A tests (ciphertext-on-disk, wrong-key, cardinality, decimals & audit trail)
+└── postgres_store_test.go  # Stage B DDL, DSN, mock-driver ACID/BYTEA/audit tests + live PG integration test
+```
+
+#### `dolfin enbase` CLI Commands
+
+- `dolfin enbase init` — Initializes local encrypted `enbase/data.enbase` storage from `enbase/enbase.yaml` and `enbase/schema.yaml` (and seeds sample encrypted `users` and `loans` records for prototyping).
+- `dolfin enbase status` — Validates `enbase/enbase.yaml`, `enbase/schema.yaml`, required env vars, and verifies storage connectivity + decryption key health.
+
+---
+
+## Chapter 5: Middleware, Form-Flagged Inputs & Login Page Grammar
+
+### 5.1 Form-Flagged Execution Model (No `onSubmit`)
+
+Text fields in DOL-Fin do **not** declare an `onSubmit` hook. Splitting form submission across multiple text-field `.dol` files would fragment a single business action across separate graphs.
+
+Instead:
+- **Text fields** use `onRender(() { ... });` **only** if they require dynamic display/placeholder/style/prefill on page load or reload (otherwise no `.dol` file is required for a static input).
+- **Form submission** is flagged using HTML's `form="<form_id>"` attribute in `index.html` and `.form("<form_id>")` on the executing button in `.dol`.
+- The entire form execution runs linearly inside **one single `onClick(() { ... });` DAG** owned by the submit button.
+
+### 5.2 Login Page Layout & HTML (`app/login_page/`)
+
+```text
+app/
+└── login_page/
+    ├── index.html
+    ├── email_input.dol       # Optional: display/placeholder on load/reload only (onRender)
+    ├── password_input.dol    # Optional: display/placeholder on load/reload only (onRender)
+    └── login_button.dol      # Form-flagged button: executes authentication & session issuance in onClick
+```
+
+#### `app/login_page/index.html`
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Login</title>
+</head>
+<body>
+  <main>
+    <h1>Sign In</h1>
+    <form id="login_form">
+      <input id="email_input" type="email" form="login_form" placeholder="Email" />
+      <input id="password_input" type="password" form="login_form" placeholder="Password" />
+      <p id="login_error"></p>
+      <button id="login_button" type="button" form="login_form">Sign In</button>
+    </form>
+  </main>
+</body>
+</html>
+```
+
+### 5.3 Login Page `.dol` Grammar
+
+#### Optional Text Field (`app/login_page/email_input.dol`)
+
+```dol
+import element
+
+// Optional: controls display/placeholder on page load / reload only (no onSubmit).
+element.get("email_input").onRender(() {
+     "Enter your email".render();
+});
+```
+
+#### Form-Flagged Login Button (`app/login_page/login_button.dol`)
+
+```dol
+import element
+import enbase as en
+import middleware as md
+
+// Optional: controls button display (label, color, style) on page load / reload only.
+element.get("login_button").onRender(() {
+     "Sign In".render();
+});
+
+// Execution pipeline: .form("login_form") binds all fields flagged with form="login_form".
+element.get("login_button").form("login_form").onClick(() {
+     element.get("email_input").value().trim().forwardAs(userEmail);
+     element.get("password_input").value().forwardAs(rawPassword);
+
+     md.authenticate(en, userEmail, rawPassword)
+          .onFail("Invalid email or password")
+          .logAudit("Failed login attempt")
+          .forwardToElement("login_error")
+          .forwardAs(userSession);
+
+     md.setSession(userSession);
+     md.redirect("/home_page");
+});
+```
+
+### 5.4 Compile-Time Rules for Forms & Authentication
+
+1. **Form Flag Validation:** `.form("<form_id>")` is only valid on `.onClick(() { ... });` (not on `.onRender`). The compiler verifies that the bound button and every `element.get("<field_id>").value()` read inside `onClick` exist in the sibling `index.html` and belong to `<form_id>`.
+2. **Short-Circuit Audited Failure (No `if/else`):** `.onFail("<user_message>").logAudit("<audit_message>").forwardToElement("<target_id>")` preserves DOL's flat control flow—on authentication failure it halts downstream statements, appends an `AUTH_FAILED` event to $\mathcal{A}$, and renders the failure message into `#login_error` without a full page reload.
+3. **Credential Hygiene:** Sensitive inputs (e.g., `rawPassword`) are passed into `md.authenticate(...)` for constant-time hashed verification inside `middleware`/`enbase`, and are never written to $\mathcal{A}$ or forwarded to UI elements.
+
+### 5.5 Middleware Architecture (`internal/middleware/`)
+
+The built-in `middleware` module (`import middleware as md`) bridges HTTP requests and `enbase`'s session-gated decryption (`en.decrypt(userSession)`):
+
+```text
+internal/middleware/
+├── config.go           # Resolves DOLFIN_SESSION_SECRET from env / .env (+ cookie name & TTL)
+├── session.go          # HMAC-SHA256 signed tokens: IssueSession, SetSessionCookie, GetUserSession(req) -> enbase.Session
+├── auth.go             # Credential hashing/verification & Authenticate(en, email, password) -> enbase.Session
+└── middleware_test.go  # Verifies cookie/Bearer extraction, tampering/expiry rejection, auth & enbase.Decrypt handoff
+```
+
+Key runtime responsibilities:
+- **`md.getUserSession()`:** Extracts the session token from the `dolfin_session` (`HttpOnly; SameSite=Lax`) cookie or `Authorization: Bearer <token>` header, verifies its HMAC-SHA256 signature using `DOLFIN_SESSION_SECRET` (from `.env` / host environment—never hardcoded), checks expiration, and returns a verified `enbase.Session{UserID, TenantID, Token}`.
+- **`md.authenticate(en, email, rawPassword)`:** Verifies credentials against `enbase` using salted password hashing and constant-time comparison, returning an authenticated `enbase.Session` (or an authentication failure eligible for `.onFail(...).logAudit(...).forwardToElement(...)`).
+- **`md.setSession(userSession)`:** Signs the session token and attaches the `HttpOnly` cookie to the HTTP response.
+- **`md.redirect("<route>")`:** Instructs the response/runtime to navigate to the target compiled route (triggering the destination page's `onRender` cells).
+
+---
+
+## Chapter 6: `element` Module — HTML Indexing, SSR Rendering & Click Bridge
+
+### 6.1 Dual-Phase Role of `import element`
+
+The built-in `element` module (`internal/element/`) operates across two distinct phases of a DOL-Fin application:
+
+1. **Compile Time (`dolfin build`):** Parses each page's sibling `index.html` into a static `PageIndex` to verify every `element.get("<id>")`, `.form("<form_id>")`, `element.get("<field>").value()`, and `.forwardToElement("<target_id>")` reference before emitting Go code.
+2. **Runtime (`cmd/build/backend/app_<uuid>`):** Injects XSS-safe SSR values for `onRender` cells on page load/reload, extracts form-flagged input values for `onClick` handlers, and returns DOM patch payloads for `.forwardToElement("<id>")` without reloading the page.
+
+### 6.2 Prototype Package Layout (`internal/element/`)
+
+```text
+internal/element/
+├── html_index.go     # Parses index.html -> PageIndex (IDs, tags, form="..." membership, static checks)
+├── render.go         # RenderContext (.render() for onRender) + XSS-safe SSR HTML injection
+├── action.go         # ActionContext (.value() for form inputs + .forwardToElement(id) JSON patch output)
+├── bridge.go         # Tiny client script wiring onClick buttons + form="<id>" -> fetch -> DOM patches/redirect
+└── element_test.go   # Verifies HTML indexing, form-flag checks, SSR injection/XSS escaping & click patches
+```
+
+### 6.3 Compile-Time Static Guarantees (`PageIndex`)
+
+- **Unique Element IDs:** Duplicate `id="..."` attributes inside the same `index.html` are rejected at compile time.
+- **Hook & Form Membership Checks:**
+  - `onRender` may target any indexed element (`span`, `p`, `button`, `input`, etc.) and cannot attach `.form(...)`.
+  - `onClick` targets interactive elements (such as `<button>`). When `.form("<form_id>")` is attached, both the button and every `element.get("<field>").value()` inside `onClick` must belong to `<form_id>` (via `form="<form_id>"` or nesting inside `<form id="<form_id>">`).
+  - Every `.forwardToElement("<target_id>")` target must exist in the sibling `index.html`.
+
+### 6.4 Runtime Separation (`RenderContext` vs. `ActionContext`)
+
+- **`RenderContext` (`onRender` — load/reload only):** Thread-safe collector allowing independent `onRender` DAG cells to run concurrently and write their `.render()` outputs. `RenderHTML` escapes all values via `html.EscapeString` (preventing XSS by default) and injects them into matching `#<id>` elements (inner text for container/button elements, `placeholder` for `<input>` elements).
+- **`ActionContext` (`onClick` — button click only):** Intentionally **does not expose `.Render()`**. Reads form-flagged inputs via `.Value("<field_id>")` (restricted strictly to allowed form fields) and queues target DOM updates via `.ForwardToElement("<target_id>", val)`, serialized as `{"updates": {"<target_id>": "..."}}`.
+- **Client Bridge (`bridge.go`):** Automatically injected before `</body>` on pages containing `onClick` buttons. Intercepts clicks, collects `form="<form_id>"` fields, `POST`s with `X-Dolfin-Action: 1`, and applies `updates` via `el.textContent` (never `innerHTML`) or navigates on `redirect`.
+
+
+
 
 
 

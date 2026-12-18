@@ -19,6 +19,7 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 	expectedDirs := []string{
 		filepath.Join(root, "cmd"),
 		filepath.Join(root, "enbase"),
+		filepath.Join(root, "app", "login_page"),
 		filepath.Join(root, "app", "home_page"),
 		filepath.Join(root, "app", "loans_page", "[userID]"),
 	}
@@ -36,6 +37,10 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 		filepath.Join(root, ".env.example"),
 		filepath.Join(root, ".gitignore"),
 		filepath.Join(root, "enbase", "enbase.yaml"),
+		filepath.Join(root, "enbase", "schema.yaml"),
+		filepath.Join(root, "app", "login_page", "email_input.dol"),
+		filepath.Join(root, "app", "login_page", "login_button.dol"),
+		filepath.Join(root, "app", "login_page", "index.html"),
 		filepath.Join(root, "app", "home_page", "user_name.dol"),
 		filepath.Join(root, "app", "home_page", "user_address.dol"),
 		filepath.Join(root, "app", "home_page", "index.html"),
@@ -137,5 +142,59 @@ func TestRunCLI(t *testing.T) {
 	stderr.Reset()
 	if code := Run([]string{"unknown"}, &stdout, &stderr); code == 0 {
 		t.Fatalf("expected non-zero exit code for unknown command")
+	}
+}
+
+func TestEnbaseInitAndStatusCLI(t *testing.T) {
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd failed: %v", err)
+	}
+	base := t.TempDir()
+	root, err := CreateApp(base, "bank_app")
+	if err != nil {
+		t.Fatalf("CreateApp failed: %v", err)
+	}
+
+	// Provide .env secrets matching .env.example.
+	dotEnv := "ENBASE_PASSWORD=local-secret\nENBASE_MASTER_KEY=local-master-key\n"
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte(dotEnv), 0o600); err != nil {
+		t.Fatalf("write .env failed: %v", err)
+	}
+	t.Setenv("ENBASE_PASSWORD", "")
+	t.Setenv("ENBASE_MASTER_KEY", "")
+
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("os.Chdir failed: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"enbase", "init"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dolfin enbase init failed (code %d): %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Initialized enbase store") {
+		t.Fatalf("unexpected enbase init output: %s", stdout.String())
+	}
+
+	// Verify data.enbase exists and does not leak seeded plaintext.
+	rawStore, err := os.ReadFile(filepath.Join(root, "enbase", "data.enbase"))
+	if err != nil {
+		t.Fatalf("expected enbase/data.enbase to exist: %v", err)
+	}
+	if strings.Contains(string(rawStore), "250000.00") || strings.Contains(string(rawStore), "Demo User") {
+		t.Fatalf("seeded plaintext leaked into enbase/data.enbase")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"enbase", "status"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dolfin enbase status failed (code %d): %s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"enbase mode: local", "ENBASE_MASTER_KEY (resolved)", "- loans (", "1 rows)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("enbase status missing %q:\n%s", want, out)
+		}
 	}
 }
