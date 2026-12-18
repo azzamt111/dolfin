@@ -1,0 +1,10 @@
+import enbase as en
+import element
+import middleware as md
+
+// Renders the active loan interest rate into #loan_rate.
+element.get("loan_rate").onRender(() {
+     md.getUserSession().forwardAs(userSession);
+     en.decrypt(userSession).loans.rate.where(createdAt).is(time.now).forwardAs(loanRateData);
+     loanRateData.trim().render();
+});

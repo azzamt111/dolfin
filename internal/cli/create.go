@@ -31,6 +31,7 @@ func CreateApp(baseDir, appName string) (string, error) {
 
 	dirs := []string{
 		filepath.Join(root, "cmd"),
+		filepath.Join(root, "enbase"),
 		filepath.Join(root, "app", "home_page"),
 		filepath.Join(root, "app", "loans_page", "[userID]"),
 	}
@@ -53,6 +54,50 @@ func CreateApp(baseDir, appName string) (string, error) {
 func starterTemplates(appName string) []templateFile {
 	return []templateFile{
 		{
+			relPath: ".env.example",
+			content: `# Copy to .env (gitignored) and fill in your local secrets.
+ENBASE_PASSWORD=change_me_local_password
+ENBASE_MASTER_KEY=change_me_local_master_key
+ENBASE_API_KEY=
+ENBASE_USER=
+`,
+		},
+		{
+			relPath: ".gitignore",
+			content: `.env
+cmd/build/
+`,
+		},
+		{
+			relPath: filepath.Join("enbase", "enbase.yaml"),
+			content: strings.ReplaceAll(`# enbase/enbase.yaml - DOL-Fin Encrypted Database configuration
+enbase:
+  # Target mode: "local" | "online" | "namespace"
+  mode: local
+  master_key_env: ENBASE_MASTER_KEY
+
+  local:
+    host: 127.0.0.1
+    port: 5432
+    database: {{APP_NAME}}_enbase
+    user: dolfin_dev
+    password_env: ENBASE_PASSWORD
+
+  online:
+    endpoint: ""          # e.g. https://enbase.example.com
+    project_id: ""
+    api_key_env: ENBASE_API_KEY
+
+  namespace:
+    name: ""              # e.g. finance-prod
+    service: ""           # e.g. enbase-primary
+    port: 5432
+    user_env: ENBASE_USER
+    password_env: ENBASE_PASSWORD
+    password_file: ""     # optional mounted secret file (e.g. /run/secrets/enbase_password)
+`, "{{APP_NAME}}", appName),
+		},
+		{
 			relPath: filepath.Join("app", "home_page", "user_name.dol"),
 			content: `import enbase as en
 import element
@@ -62,7 +107,7 @@ import middleware as md
 element.get("user_name").onRender(() {
      md.getUserSession().forwardAs(userSession);
      en.decrypt(userSession).users.name.forwardAs(userNameData);
-     userNameData.trim().render()
+     userNameData.trim().render();
 });
 `,
 		},
@@ -76,7 +121,7 @@ import middleware as md
 element.get("user_address").onRender(() {
      md.getUserSession().forwardAs(userSession);
      en.decrypt(userSession).users.address.forwardAs(userAddressData);
-     userAddressData.trim().render()
+     userAddressData.trim().render();
 });
 `,
 		},
@@ -107,7 +152,7 @@ import middleware as md
 element.get("loan_amount").onRender(() {
      md.getUserSession().forwardAs(userSession);
      en.decrypt(userSession).loans.amount.where(createdAt).is(time.now).forwardAs(loansAmountData);
-     loansAmountData.trim().render()
+     loansAmountData.trim().render();
 });
 `,
 		},
@@ -121,7 +166,7 @@ import middleware as md
 element.get("loan_rate").onRender(() {
      md.getUserSession().forwardAs(userSession);
      en.decrypt(userSession).loans.rate.where(createdAt).is(time.now).forwardAs(loanRateData);
-     loanRateData.trim().render()
+     loanRateData.trim().render();
 });
 `,
 		},

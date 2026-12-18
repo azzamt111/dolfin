@@ -1,0 +1,10 @@
+import enbase as en
+import element
+import middleware as md
+
+// This is the field [loan_amount] that renders the data live from backend.
+element.get("loan_amount").onRender(() {
+     md.getUserSession().forwardAs(userSession);
+     en.decrypt(userSession).loans.amount.where(createdAt).is(time.now).forwardAs(loansAmountData);
+     loansAmountData.trim().render();
+});

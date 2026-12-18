@@ -1,0 +1,10 @@
+import enbase as en
+import element
+import middleware as md
+
+// Renders the authenticated user's address into #user_address.
+element.get("user_address").onRender(() {
+     md.getUserSession().forwardAs(userSession);
+     en.decrypt(userSession).users.address.forwardAs(userAddressData);
+     userAddressData.trim().render();
+});

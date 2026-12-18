@@ -1,0 +1,10 @@
+import enbase as en
+import element
+import middleware as md
+
+// Renders the authenticated user's display name into #user_name.
+element.get("user_name").onRender(() {
+     md.getUserSession().forwardAs(userSession);
+     en.decrypt(userSession).users.name.forwardAs(userNameData);
+     userNameData.trim().render();
+});

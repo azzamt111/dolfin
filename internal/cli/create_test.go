@@ -18,6 +18,7 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 
 	expectedDirs := []string{
 		filepath.Join(root, "cmd"),
+		filepath.Join(root, "enbase"),
 		filepath.Join(root, "app", "home_page"),
 		filepath.Join(root, "app", "loans_page", "[userID]"),
 	}
@@ -32,6 +33,9 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 	}
 
 	expectedFiles := []string{
+		filepath.Join(root, ".env.example"),
+		filepath.Join(root, ".gitignore"),
+		filepath.Join(root, "enbase", "enbase.yaml"),
 		filepath.Join(root, "app", "home_page", "user_name.dol"),
 		filepath.Join(root, "app", "home_page", "user_address.dol"),
 		filepath.Join(root, "app", "home_page", "index.html"),
@@ -53,6 +57,9 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 	if !strings.Contains(loanAmount, `element.get("loan_amount").onRender(() {`) {
 		t.Fatalf("loan_amount.dol missing expected onRender hook:\n%s", loanAmount)
 	}
+	if !strings.Contains(loanAmount, "loansAmountData.trim().render();") {
+		t.Fatalf("loan_amount.dol missing semicolon on render():\n%s", loanAmount)
+	}
 	if !strings.Contains(loanAmount, "});") {
 		t.Fatalf("loan_amount.dol missing closing semicolon on onRender:\n%s", loanAmount)
 	}
@@ -63,6 +70,24 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 	}
 	if !strings.Contains(string(loansHTMLBytes), `id="loan_amount"`) {
 		t.Fatalf("loans index.html missing id=\"loan_amount\"")
+	}
+
+	enbaseBytes, err := os.ReadFile(filepath.Join(root, "enbase", "enbase.yaml"))
+	if err != nil {
+		t.Fatalf("failed reading enbase.yaml: %v", err)
+	}
+	enbaseYAML := string(enbaseBytes)
+	for _, want := range []string{
+		"mode: local",
+		"master_key_env: ENBASE_MASTER_KEY",
+		"database: my_app_enbase",
+		"password_env: ENBASE_PASSWORD",
+		"api_key_env: ENBASE_API_KEY",
+		"namespace:",
+	} {
+		if !strings.Contains(enbaseYAML, want) {
+			t.Fatalf("enbase.yaml missing %q:\n%s", want, enbaseYAML)
+		}
 	}
 }
 
