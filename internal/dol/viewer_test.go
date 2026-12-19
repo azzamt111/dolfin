@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestRenderDolfViewerHTMLProducesVisualFlowAndEscapesXSS(t *testing.T) {
+func TestRenderDolfViewerHTMLProducesGraphicalFlowAndEscapesXSS(t *testing.T) {
 	doc := &FlowDoc{
 		Format:     DOLFlowFormat,
 		Route:      "/loans_page/[userID]",
@@ -15,13 +15,23 @@ func TestRenderDolfViewerHTMLProducesVisualFlowAndEscapesXSS(t *testing.T) {
 			{
 				Hook: "onRender",
 				Nodes: []FlowNode{
-					{ID: "n1", Kind: "source", Binding: "userSession", Expr: "md.getUserSession().forwardAs(userSession)", Redacted: true, Value: "[REDACTED]", Line: 6},
-					{ID: "n2", Kind: "query", Binding: "loansAmountData", Expr: "en.decrypt(userSession).loans.amount.where(createdAt).is(time.now).forwardAs(loansAmountData)", SourceTable: "loans", SourceColumn: "amount", Value: "250000.00", Line: 7},
-					{ID: "n3", Kind: "sink", Binding: "#loan_amount", Expr: "loansAmountData.trim().render()", Value: `<script>alert("xss")</script>`, Line: 8},
+					{ID: "s1", Op: "md", Role: "module"},
+					{ID: "s2", Op: "userSession", Role: "binding", Binding: "userSession", Redacted: true, Value: "[REDACTED]"},
+					{ID: "s3", Op: "en", Role: "module"},
+					{ID: "s4", Op: "decrypt", Role: "op"},
+					{ID: "s5", Op: "loans.amount.where(createdAt).is(time.now)", Role: "query", SourceTable: "loans", SourceColumn: "amount"},
+					{ID: "s6", Op: "loansAmountData", Role: "binding", Binding: "loansAmountData", Value: "250000.00"},
+					{ID: "s7", Op: "trim()", Role: "transform"},
+					{ID: "s8", Op: "render", Role: "sink", Binding: "#loan_amount", Target: "#loan_amount", Value: `<script>alert("xss")</script>`},
 				},
 				Edges: []FlowEdge{
-					{From: "n1", To: "n2", Var: "userSession"},
-					{From: "n2", To: "n3", Var: "loansAmountData"},
+					{From: "s1", To: "s2", Kind: "flow"},
+					{From: "s3", To: "s4", Kind: "flow"},
+					{From: "s2", To: "s4", Var: "userSession", Kind: "input"},
+					{From: "s4", To: "s5", Kind: "flow"},
+					{From: "s5", To: "s6", Kind: "flow"},
+					{From: "s6", To: "s7", Kind: "flow"},
+					{From: "s7", To: "s8", Kind: "flow"},
 				},
 			},
 		},
@@ -38,11 +48,11 @@ func TestRenderDolfViewerHTMLProducesVisualFlowAndEscapesXSS(t *testing.T) {
 		`<!DOCTYPE html>`,
 		`<title>DOL-Flow (.dolf) — #loan_amount</title>`,
 		`enbase: loans.amount`,
-		`n1 → n2 (userSession)`,
-		`n2 → n3 (loansAmountData)`,
-		`class="val-redacted">REDACTED</span>`,
-		`class="val-live">250000.00</span>`,
-		`&lt;script&gt;alert(&#34;xss&#34;)&lt;/script&gt;`,
+		`renderHookSVG`,
+		`arrowFlow`,
+		`arrowIn`,
+		`250000.00`,
+		`\u003cscript\u003e`,
 		`hmac-sha256:`,
 		`Export .dolf`,
 		`Raw .dolf JSON`,

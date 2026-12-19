@@ -127,7 +127,7 @@ func PrintFlowReceipt(w io.Writer, doc *dol.FlowDoc, verifyStatus string) {
 			fmt.Fprintf(w, " (form=%q)", h.FormID)
 		}
 		fmt.Fprintln(w)
-		fmt.Fprintln(w, "    Nodes:")
+		fmt.Fprintln(w, "    Steps:")
 		for _, n := range h.Nodes {
 			valPart := ""
 			if n.Value != "" {
@@ -137,12 +137,20 @@ func PrintFlowReceipt(w io.Writer, doc *dol.FlowDoc, verifyStatus string) {
 			if n.SourceTable != "" {
 				srcPart = fmt.Sprintf(" [enbase:%s.%s]", n.SourceTable, n.SourceColumn)
 			}
-			fmt.Fprintf(w, "      - %s (%s) binding=%s%s: %s%s\n", n.ID, n.Kind, n.Binding, srcPart, n.Expr, valPart)
+			targetPart := ""
+			if n.Target != "" {
+				targetPart = fmt.Sprintf(" (%s)", n.Target)
+			}
+			fmt.Fprintf(w, "      - %s [%s] %s%s%s%s\n", n.ID, n.Role, n.Op, targetPart, srcPart, valPart)
 		}
 		if len(h.Edges) > 0 {
 			fmt.Fprintln(w, "    Edges:")
 			for _, e := range h.Edges {
-				fmt.Fprintf(w, "      - %s --(%s)--> %s\n", e.From, e.Var, e.To)
+				if e.Var != "" {
+					fmt.Fprintf(w, "      - %s --(%s)--> %s\n", e.From, e.Var, e.To)
+				} else {
+					fmt.Fprintf(w, "      - %s ---> %s\n", e.From, e.To)
+				}
 			}
 		}
 	}

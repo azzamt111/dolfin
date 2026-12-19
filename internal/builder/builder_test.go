@@ -390,14 +390,14 @@ func TestBuildProjectEndToEndAndLiveCompiledBinary(t *testing.T) {
 	if !receipt.VerifyReceipt("test-session-secret") {
 		t.Fatalf("receipt HMAC-SHA256 signature failed verification: %+v", receipt)
 	}
-	if len(receipt.Hooks) == 0 || len(receipt.Hooks[0].Nodes) < 3 {
+	if len(receipt.Hooks) == 0 || len(receipt.Hooks[0].Nodes) < 8 {
 		t.Fatalf("unexpected receipt nodes: %+v", receipt.Hooks)
 	}
-	if receipt.Hooks[0].Nodes[0].Value != "[REDACTED]" {
-		t.Fatalf("expected redacted userSession in live receipt, got %q", receipt.Hooks[0].Nodes[0].Value)
+	if receipt.Hooks[0].Nodes[1].Value != "[REDACTED]" {
+		t.Fatalf("expected redacted userSession in live receipt, got %q", receipt.Hooks[0].Nodes[1].Value)
 	}
-	if receipt.Hooks[0].Nodes[1].Value != "250000.00" {
-		t.Fatalf("expected live loan amount 250000.00 in receipt, got %q", receipt.Hooks[0].Nodes[1].Value)
+	if receipt.Hooks[0].Nodes[5].Value != "250000.00" {
+		t.Fatalf("expected live loan amount 250000.00 in receipt, got %q", receipt.Hooks[0].Nodes[5].Value)
 	}
 	_ = fmt.Sprint(srvLogs.String())
 }

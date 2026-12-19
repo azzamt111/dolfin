@@ -625,7 +625,15 @@ In alignment with `paper.pdf` (Invariant 2.4 *Intrinsic Provenance Graph* and Se
      - Append-only audit log entries ($\mathcal{A}$) recorded during execution,
      - Cryptographic receipt signature (`hmac-sha256:...`) and an **Export `.dolf`** download action.
 
-### 7.2 `.dolf` (DOL-Flow `dolf-v1`) Prototype Schema
+### 7.2 `.dolf` (DOL-Flow `dolf-v1`) Pure Mutation-Graph Schema
+
+A `.dolf` file stores **only the structured atomic mutation steps and directed edges**—never raw `.dol` script rows—so external auditors and the graphical HTML viewer (`/_dolfin/audit/view/...`) can render the exact left-to-right dataflow circuit without parsing `.dol` source code:
+
+```text
+[md] ──► [userSession] ───────┐
+                              ▼
+[en] ──► [decrypt] ──► [loans.amount.where(createdAt).is(time.now)] ──► [loansAmountData] ──► [trim()] ──► [render #loan_amount]
+```
 
 ```json
 {
@@ -637,13 +645,23 @@ In alignment with `paper.pdf` (Invariant 2.4 *Intrinsic Provenance Graph* and Se
     {
       "hook": "onRender",
       "nodes": [
-        { "id": "n1", "kind": "source", "binding": "userSession",     "expr": "md.getUserSession()", "redacted": true },
-        { "id": "n2", "kind": "query",  "binding": "loansAmountData", "expr": "en.decrypt(userSession).loans.amount.where(createdAt).is(time.now)", "sourceTable": "loans", "sourceColumn": "amount", "value": "125000.50" },
-        { "id": "n3", "kind": "sink",   "binding": "#loan_amount",    "expr": "loansAmountData.trim().render()", "value": "125000.50" }
+        { "id": "s1", "op": "md", "role": "module" },
+        { "id": "s2", "op": "userSession", "role": "binding", "binding": "userSession", "redacted": true, "value": "[REDACTED]" },
+        { "id": "s3", "op": "en", "role": "module" },
+        { "id": "s4", "op": "decrypt", "role": "op" },
+        { "id": "s5", "op": "loans.amount.where(createdAt).is(time.now)", "role": "query", "sourceTable": "loans", "sourceColumn": "amount" },
+        { "id": "s6", "op": "loansAmountData", "role": "binding", "binding": "loansAmountData", "value": "250000.00" },
+        { "id": "s7", "op": "trim()", "role": "transform" },
+        { "id": "s8", "op": "render", "role": "sink", "binding": "#loan_amount", "target": "#loan_amount", "value": "250000.00" }
       ],
       "edges": [
-        { "from": "n1", "to": "n2", "var": "userSession" },
-        { "from": "n2", "to": "n3", "var": "loansAmountData" }
+        { "from": "s1", "to": "s2", "kind": "flow" },
+        { "from": "s3", "to": "s4", "kind": "flow" },
+        { "from": "s2", "to": "s4", "var": "userSession", "kind": "input" },
+        { "from": "s4", "to": "s5", "kind": "flow" },
+        { "from": "s5", "to": "s6", "kind": "flow" },
+        { "from": "s6", "to": "s7", "kind": "flow" },
+        { "from": "s7", "to": "s8", "kind": "flow" }
       ]
     }
   ],

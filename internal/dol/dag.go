@@ -11,28 +11,29 @@ import (
 
 const DOLFlowFormat = "dolf-v1"
 
-// FlowNode represents one vertex v in DOL's provenance DAG G = (V, E).
+// FlowNode represents one atomic mutation or dataflow vertex v in G = (V, E).
+// .dolf intentionally stores only structured mutation steps—never raw .dol script lines.
 type FlowNode struct {
 	ID           string `json:"id"`
-	Kind         string `json:"kind"` // "source" | "query" | "transform" | "action" | "sink"
-	Binding      string `json:"binding,omitempty"`
-	Expr         string `json:"expr"`
-	SourceTable  string `json:"sourceTable,omitempty"`
-	SourceColumn string `json:"sourceColumn,omitempty"`
+	Op           string `json:"op"`                     // Graphical step label (e.g. "md", "userSession", "decrypt", "loans.amount.where(createdAt).is(time.now)", "trim()", "render")
+	Role         string `json:"role"`                   // "module" | "op" | "query" | "binding" | "transform" | "action" | "sink"
+	Binding      string `json:"binding,omitempty"`      // Variable name when Role=="binding", or "#elementId" for sinks
+	Target       string `json:"target,omitempty"`       // Target HTML element (e.g. "#loan_amount", "#login_error")
+	SourceTable  string `json:"sourceTable,omitempty"`  // Originating enbase table
+	SourceColumn string `json:"sourceColumn,omitempty"` // Originating enbase column
 	Redacted     bool   `json:"redacted,omitempty"`
 	Value        string `json:"value,omitempty"`
-	Line         int    `json:"line,omitempty"`
 }
 
-// FlowEdge represents a directed data-dependency edge (u, v) in G = (V, E).
+// FlowEdge represents a directed mutation/dependency edge (u, v) in G = (V, E).
 type FlowEdge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
-	Var  string `json:"var"`
+	Var  string `json:"var,omitempty"`  // Set when flowing a named forwardAs variable
+	Kind string `json:"kind,omitempty"` // "flow" (same-lane sequence) | "input" (cross-lane variable drop-in)
 }
 
-// HookFlow captures the static (and optionally runtime-annotated) provenance DAG
-// for a single onRender or onClick hook.
+// HookFlow captures the pure mutation graph G = (V, E) for a single onRender or onClick hook.
 type HookFlow struct {
 	Hook           string     `json:"hook"`
 	FormID         string     `json:"formId,omitempty"`
@@ -53,7 +54,7 @@ type AuditEntry struct {
 	Message       string `json:"message,omitempty"`
 }
 
-// FlowDoc is the serializable .dolf (DOL-Flow) provenance descriptor and
+// FlowDoc is the serializable .dolf (DOL-Flow) pure mutation graph and
 // cryptographic execution receipt for a single .dol element cell.
 type FlowDoc struct {
 	Format           string       `json:"format"`
@@ -65,19 +66,20 @@ type FlowDoc struct {
 	ReceiptSignature string       `json:"receiptSignature,omitempty"`
 }
 
-// SetRuntimeValue attaches a runtime value to a binding node inside hookName,
-// automatically masking sensitive bindings as "[REDACTED]".
+// SetRuntimeValue attaches a runtime value to matching binding or sink nodes
+// inside hookName, automatically masking sensitive bindings as "[REDACTED]".
 func (d *FlowDoc) SetRuntimeValue(hookName, binding, value string) {
 	for hi := range d.Hooks {
 		if d.Hooks[hi].Hook != hookName {
 			continue
 		}
 		for ni := range d.Hooks[hi].Nodes {
-			if d.Hooks[hi].Nodes[ni].Binding == binding {
-				if d.Hooks[hi].Nodes[ni].Redacted {
-					d.Hooks[hi].Nodes[ni].Value = "[REDACTED]"
+			n := &d.Hooks[hi].Nodes[ni]
+			if n.Binding == binding || (n.Target != "" && n.Target == binding) {
+				if n.Redacted {
+					n.Value = "[REDACTED]"
 				} else {
-					d.Hooks[hi].Nodes[ni].Value = value
+					n.Value = value
 				}
 			}
 		}
@@ -124,7 +126,8 @@ func (d *FlowDoc) computeSignature(secret string) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// FormatExpr renders an AST Expr back into concise canonical DOL text for .dolf display.
+// FormatExpr renders an AST Expr concisely (used internally for error messages
+// and compact query/filter mutation step labels).
 func FormatExpr(expr Expr) string {
 	switch e := expr.(type) {
 	case *IdentExpr:

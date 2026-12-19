@@ -149,8 +149,8 @@ func TestEndToEndCLIBuildRunAndAuditInspection(t *testing.T) {
 		`=> "[REDACTED]"`,
 		`[enbase:loans.amount]`,
 		`=> "250000.00"`,
-		"n1 --(userSession)--> n2",
-		"n2 --(loansAmountData)--> n3",
+		"s2 --(userSession)--> s4",
+		"s6 ---> s7",
 		"Audit Trail A",
 	} {
 		if !strings.Contains(auditReport, want) {
@@ -180,7 +180,7 @@ func TestEndToEndCLIBuildRunAndAuditInspection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read exported viewer HTML: %v", err)
 	}
-	if !strings.Contains(string(exportedHTML), "DOL-Flow (.dolf)") || !strings.Contains(string(exportedHTML), "n1 → n2 (userSession)") {
-		t.Fatalf("exported visual HTML viewer missing expected flow content")
+	if !strings.Contains(string(exportedHTML), "DOL-Flow (.dolf)") || !strings.Contains(string(exportedHTML), "renderHookSVG") {
+		t.Fatalf("exported visual HTML viewer missing expected graphical flow content")
 	}
 }

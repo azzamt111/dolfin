@@ -72,17 +72,29 @@ element.get("loan_amount").onRender(() {
 	}
 
 	hf := doc.Hooks[0]
-	if len(hf.Nodes) != 3 || len(hf.Edges) != 2 {
-		t.Fatalf("expected 3 nodes and 2 edges, got nodes=%d edges=%d", len(hf.Nodes), len(hf.Edges))
+	// Pure mutation steps: md -> userSession; en -> decrypt -> loans.amount.where(createdAt).is(time.now) -> loansAmountData -> trim() -> render
+	if len(hf.Nodes) != 8 || len(hf.Edges) != 7 {
+		t.Fatalf("expected 8 mutation nodes and 7 edges, got nodes=%d edges=%d (%+v)", len(hf.Nodes), len(hf.Edges), hf.Nodes)
 	}
-	if !hf.Nodes[0].Redacted {
-		t.Fatalf("expected userSession node to be marked Redacted")
+	if hf.Nodes[0].Op != "md" || hf.Nodes[1].Op != "userSession" || !hf.Nodes[1].Redacted {
+		t.Fatalf("unexpected md -> userSession mutation steps: %+v", hf.Nodes[:2])
 	}
-	if hf.Nodes[1].SourceTable != "loans" || hf.Nodes[1].SourceColumn != "amount" {
-		t.Fatalf("expected loans.amount provenance, got %s.%s", hf.Nodes[1].SourceTable, hf.Nodes[1].SourceColumn)
+	if hf.Nodes[4].SourceTable != "loans" || hf.Nodes[4].SourceColumn != "amount" {
+		t.Fatalf("expected loans.amount provenance on query node, got %s.%s", hf.Nodes[4].SourceTable, hf.Nodes[4].SourceColumn)
 	}
-	if hf.Edges[0].Var != "userSession" || hf.Edges[1].Var != "loansAmountData" {
-		t.Fatalf("unexpected DAG edges: %+v", hf.Edges)
+	if hf.Nodes[7].Op != "render" || hf.Nodes[7].Target != "#loan_amount" {
+		t.Fatalf("unexpected terminal sink node: %+v", hf.Nodes[7])
+	}
+
+	// Verify cross-lane input edge: s2 (userSession) -> s4 (decrypt)
+	foundDropEdge := false
+	for _, e := range hf.Edges {
+		if e.From == "s2" && e.To == "s4" && e.Var == "userSession" && e.Kind == "input" {
+			foundDropEdge = true
+		}
+	}
+	if !foundDropEdge {
+		t.Fatalf("expected input edge s2 --(userSession)--> s4, got %+v", hf.Edges)
 	}
 
 	// Runtime value injection must mask redacted bindings and preserve financial values.
@@ -90,11 +102,11 @@ element.get("loan_amount").onRender(() {
 	doc.SetRuntimeValue("onRender", "loansAmountData", "125000.50")
 	doc.SetRuntimeValue("onRender", "#loan_amount", "125000.50")
 
-	if doc.Hooks[0].Nodes[0].Value != "[REDACTED]" {
-		t.Fatalf("expected userSession value to be [REDACTED], got %q", doc.Hooks[0].Nodes[0].Value)
+	if doc.Hooks[0].Nodes[1].Value != "[REDACTED]" {
+		t.Fatalf("expected userSession value to be [REDACTED], got %q", doc.Hooks[0].Nodes[1].Value)
 	}
-	if doc.Hooks[0].Nodes[1].Value != "125000.50" {
-		t.Fatalf("expected loansAmountData value 125000.50, got %q", doc.Hooks[0].Nodes[1].Value)
+	if doc.Hooks[0].Nodes[5].Value != "125000.50" {
+		t.Fatalf("expected loansAmountData value 125000.50, got %q", doc.Hooks[0].Nodes[5].Value)
 	}
 
 	// Sign and verify cryptographic receipt.
@@ -109,7 +121,7 @@ element.get("loan_amount").onRender(() {
 	}
 
 	// Tampering with a value must invalidate the signature.
-	doc.Hooks[0].Nodes[1].Value = "999999.99"
+	doc.Hooks[0].Nodes[5].Value = "999999.99"
 	if doc.VerifyReceipt("receipt-signing-key") {
 		t.Fatalf("VerifyReceipt failed to detect tampered value")
 	}
@@ -159,9 +171,15 @@ element.get("login_button").form("login_form").onClick(() {
 	if clickHook.FormID != "login_form" || len(clickHook.FormFields) != 2 || len(clickHook.ForwardTargets) != 1 {
 		t.Fatalf("unexpected click hook metadata: %+v", clickHook)
 	}
-	// rawPassword node must be redacted automatically.
-	if !clickHook.Nodes[1].Redacted {
-		t.Fatalf("expected rawPassword node to be automatically redacted")
+	// rawPassword binding node must be redacted automatically.
+	foundRedactedPass := false
+	for _, n := range clickHook.Nodes {
+		if n.Binding == "rawPassword" && n.Redacted {
+			foundRedactedPass = true
+		}
+	}
+	if !foundRedactedPass {
+		t.Fatalf("expected rawPassword binding node to be automatically redacted: %+v", clickHook.Nodes)
 	}
 }
 

@@ -44,7 +44,7 @@ type ValidateOptions struct {
 }
 
 // ValidateAndBuildFlow verifies all DOL invariants, module imports, HTML bindings,
-// and enbase schema references for f, returning its static .dolf FlowDoc DAG.
+// and enbase schema references for f, returning its pure mutation-graph .dolf FlowDoc.
 func ValidateAndBuildFlow(f *File, opts ValidateOptions) (*FlowDoc, error) {
 	if f == nil {
 		return nil, &ValidationError{Message: "nil AST file"}
@@ -181,214 +181,377 @@ func validateHookAndBuildDAG(
 		FormID: hook.FormID,
 	}
 
-	// Single-assignment immutable binding store Sigma for this hook: binding -> producing node ID.
+	// Single-assignment immutable binding store Sigma: binding -> FlowNode ID.
 	boundNode := make(map[string]string)
 	formFieldSet := make(map[string]bool)
 	forwardTargetSet := make(map[string]bool)
+	nextStepID := 0
 
-	for stmtIdx, stmt := range hook.Statements {
-		nodeID := fmt.Sprintf("n%d", stmtIdx+1)
-		node := FlowNode{
-			ID:   nodeID,
-			Kind: "transform",
-			Expr: FormatExpr(stmt.Expr),
-			Line: stmt.Pos.Line,
+	addNode := func(n FlowNode) string {
+		nextStepID++
+		n.ID = fmt.Sprintf("s%d", nextStepID)
+		hf.Nodes = append(hf.Nodes, n)
+		return n.ID
+	}
+
+	addEdge := func(from, to, varName, kind string) {
+		if from == "" || to == "" || from == to {
+			return
 		}
+		hf.Edges = append(hf.Edges, FlowEdge{
+			From: from,
+			To:   to,
+			Var:  varName,
+			Kind: kind,
+		})
+	}
 
-		// Collect referenced identifiers (before adding this statement's new binding) for DAG edges.
+	for _, stmt := range hook.Statements {
+		// Validate all identifier references first.
 		refs := make(map[string]bool)
 		if err := validateExprReferences(filePath, stmt.Expr, importByAlias, boundNode, refs); err != nil {
 			return HookFlow{}, err
 		}
 
-		// Inspect chain-specific DOL rules.
-		if chain, ok := stmt.Chain(); ok {
-			rootIdent, rootIsIdent := chain.Root.(*IdentExpr)
+		chain, ok := stmt.Chain()
+		if !ok {
+			continue
+		}
 
-			// Validate enbase schema traversal: <enbaseAlias>.decrypt(session).<table>[.col][.where(col)...]
-			if rootIsIdent && enbaseAlias != "" && rootIdent.Name == enbaseAlias {
-				tbl, col, err := validateEnbaseChain(filePath, chain, opts.Schema)
-				if err != nil {
-					return HookFlow{}, err
-				}
-				node.Kind = "query"
-				node.SourceTable = tbl
-				node.SourceColumn = col
-			} else if rootIsIdent && middlewareAlias != "" && rootIdent.Name == middlewareAlias {
-				node.Kind = "source"
-			}
+		rootIdent, rootIsIdent := chain.Root.(*IdentExpr)
+		enTable, enCol := "", ""
 
-			// Validate element.get("<field>").value() form reads.
-			if rootIsIdent && rootIdent.Name == elementAlias {
-				if fieldID, isValRead, err := inspectElementValueRead(filePath, chain); err != nil {
-					return HookFlow{}, err
-				} else if isValRead {
-					if hook.HookName != "onClick" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     stmt.Pos,
-							Message: fmt.Sprintf("element.get(%q).value() is only valid inside a form-flagged onClick hook", fieldID),
-						}
-					}
-					if hook.FormID == "" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     stmt.Pos,
-							Message: fmt.Sprintf("element.get(%q).value() requires .form(\"<form_id>\") on onClick", fieldID),
-						}
-					}
-					if opts.PageIndex != nil {
-						if err := opts.PageIndex.ValidateFormField(hook.FormID, fieldID); err != nil {
-							return HookFlow{}, &ValidationError{
-								File:    filePath,
-								Pos:     stmt.Pos,
-								Message: err.Error(),
-							}
-						}
-					}
-					if !formFieldSet[fieldID] {
-						formFieldSet[fieldID] = true
-						hf.FormFields = append(hf.FormFields, fieldID)
-					}
-					node.Kind = "source"
-				}
-			}
-
-			// Check every call step in the chain for sinks, bindings, and hook restrictions.
-			var newBinding string
-			for _, step := range chain.Steps {
-				call, isCall := step.(*CallStep)
-				if !isCall {
-					continue
-				}
-
-				switch call.Name {
-				case "render":
-					if hook.HookName == "onClick" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.render() is prohibited inside onClick (onClick executes actions; use .forwardToElement("<id>") to update a field)`,
-						}
-					}
-					if len(call.Args) != 0 {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: ".render() takes no arguments",
-						}
-					}
-					node.Kind = "sink"
-					node.Binding = "#" + hook.ElementID
-
-				case "forwardToElement":
-					if hook.HookName == "onRender" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.forwardToElement(...) is only valid inside onClick; use .render() inside onRender`,
-						}
-					}
-					if len(call.Args) != 1 {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.forwardToElement("<element_id>") requires exactly 1 string argument`,
-						}
-					}
-					targetLit, ok := call.Args[0].(*StringLit)
-					if !ok || strings.TrimSpace(targetLit.Value) == "" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.forwardToElement(...) argument must be a non-empty element ID string literal`,
-						}
-					}
-					if opts.PageIndex != nil {
-						if err := opts.PageIndex.ValidateForwardTarget(targetLit.Value); err != nil {
-							return HookFlow{}, &ValidationError{
-								File:    filePath,
-								Pos:     call.Pos,
-								Message: err.Error(),
-							}
-						}
-					}
-					if !forwardTargetSet[targetLit.Value] {
-						forwardTargetSet[targetLit.Value] = true
-						hf.ForwardTargets = append(hf.ForwardTargets, targetLit.Value)
-					}
-					if node.Binding == "" {
-						node.Kind = "sink"
-						node.Binding = "#" + targetLit.Value
-					}
-
-				case "forwardAs":
-					if len(call.Args) != 1 {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.forwardAs(<ident>) requires exactly 1 identifier argument`,
-						}
-					}
-					ident, ok := call.Args[0].(*IdentExpr)
-					if !ok {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: `.forwardAs(...) requires a bare identifier name`,
-						}
-					}
-					// Invariant 2.2: Single-assignment immutability (x not in dom(Sigma)).
-					if _, exists := boundNode[ident.Name]; exists {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     ident.Pos,
-							Message: fmt.Sprintf("single-assignment violation (Invariant 2.2): identifier %q is already bound in this %s hook", ident.Name, hook.HookName),
-						}
-					}
-					if _, isImp := importByAlias[ident.Name]; isImp {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     ident.Pos,
-							Message: fmt.Sprintf("cannot bind %q with forwardAs: shadows imported module", ident.Name),
-						}
-					}
-					newBinding = ident.Name
-					node.Binding = ident.Name
-					node.Redacted = isSensitiveBinding(ident.Name)
-
-				case "setSession", "redirect":
-					if hook.HookName == "onRender" && call.Name == "setSession" {
-						return HookFlow{}, &ValidationError{
-							File:    filePath,
-							Pos:     call.Pos,
-							Message: "md.setSession(...) is an execution action and belongs in onClick",
-						}
-					}
-					node.Kind = "action"
-				}
-			}
-
-			// Emit directed DAG edges from all previously bound identifiers referenced in this statement.
-			for refName := range refs {
-				if srcNodeID, ok := boundNode[refName]; ok {
-					hf.Edges = append(hf.Edges, FlowEdge{
-						From: srcNodeID,
-						To:   nodeID,
-						Var:  refName,
-					})
-				}
-			}
-
-			if newBinding != "" {
-				boundNode[newBinding] = nodeID
+		// 1. Validate enbase schema traversal when root is enbase.
+		if rootIsIdent && enbaseAlias != "" && rootIdent.Name == enbaseAlias {
+			var err error
+			enTable, enCol, err = validateEnbaseChain(filePath, chain, opts.Schema)
+			if err != nil {
+				return HookFlow{}, err
 			}
 		}
 
-		hf.Nodes = append(hf.Nodes, node)
+		// 2. Validate element.get("<field>").value() form reads.
+		isFormValRead := false
+		formFieldID := ""
+		if rootIsIdent && rootIdent.Name == elementAlias {
+			fid, okRead, err := inspectElementValueRead(filePath, chain)
+			if err != nil {
+				return HookFlow{}, err
+			}
+			if okRead {
+				if hook.HookName != "onClick" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     stmt.Pos,
+						Message: fmt.Sprintf("element.get(%q).value() is only valid inside a form-flagged onClick hook", fid),
+					}
+				}
+				if hook.FormID == "" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     stmt.Pos,
+						Message: fmt.Sprintf("element.get(%q).value() requires .form(\"<form_id>\") on onClick", fid),
+					}
+				}
+				if opts.PageIndex != nil {
+					if err := opts.PageIndex.ValidateFormField(hook.FormID, fid); err != nil {
+						return HookFlow{}, &ValidationError{
+							File:    filePath,
+							Pos:     stmt.Pos,
+							Message: err.Error(),
+						}
+					}
+				}
+				if !formFieldSet[fid] {
+					formFieldSet[fid] = true
+					hf.FormFields = append(hf.FormFields, fid)
+				}
+				isFormValRead = true
+				formFieldID = fid
+			}
+		}
+
+		// 3. Validate all call-level hook/invariant rules BEFORE emitting graph steps.
+		for _, step := range chain.Steps {
+			call, isCall := step.(*CallStep)
+			if !isCall {
+				continue
+			}
+			switch call.Name {
+			case "render":
+				if hook.HookName == "onClick" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.render() is prohibited inside onClick (onClick executes actions; use .forwardToElement("<id>") to update a field)`,
+					}
+				}
+				if len(call.Args) != 0 {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: ".render() takes no arguments",
+					}
+				}
+			case "forwardToElement":
+				if hook.HookName == "onRender" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.forwardToElement(...) is only valid inside onClick; use .render() inside onRender`,
+					}
+				}
+				if len(call.Args) != 1 {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.forwardToElement("<element_id>") requires exactly 1 string argument`,
+					}
+				}
+				targetLit, ok := call.Args[0].(*StringLit)
+				if !ok || strings.TrimSpace(targetLit.Value) == "" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.forwardToElement(...) argument must be a non-empty element ID string literal`,
+					}
+				}
+				if opts.PageIndex != nil {
+					if err := opts.PageIndex.ValidateForwardTarget(targetLit.Value); err != nil {
+						return HookFlow{}, &ValidationError{
+							File:    filePath,
+							Pos:     call.Pos,
+							Message: err.Error(),
+						}
+					}
+				}
+				if !forwardTargetSet[targetLit.Value] {
+					forwardTargetSet[targetLit.Value] = true
+					hf.ForwardTargets = append(hf.ForwardTargets, targetLit.Value)
+				}
+			case "forwardAs":
+				if len(call.Args) != 1 {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.forwardAs(<ident>) requires exactly 1 identifier argument`,
+					}
+				}
+				ident, ok := call.Args[0].(*IdentExpr)
+				if !ok {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: `.forwardAs(...) requires a bare identifier name`,
+					}
+				}
+				if _, exists := boundNode[ident.Name]; exists {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     ident.Pos,
+						Message: fmt.Sprintf("single-assignment violation (Invariant 2.2): identifier %q is already bound in this %s hook", ident.Name, hook.HookName),
+					}
+				}
+				if _, isImp := importByAlias[ident.Name]; isImp {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     ident.Pos,
+						Message: fmt.Sprintf("cannot bind %q with forwardAs: shadows imported module", ident.Name),
+					}
+				}
+			case "setSession":
+				if hook.HookName == "onRender" {
+					return HookFlow{}, &ValidationError{
+						File:    filePath,
+						Pos:     call.Pos,
+						Message: "md.setSession(...) is an execution action and belongs in onClick",
+					}
+				}
+			}
+		}
+
+		// 4. Emit atomic mutation nodes & directed edges directly from the AST (no raw script rows!).
+		prevID := ""
+		stepStart := 0
+
+		if isFormValRead {
+			prevID = addNode(FlowNode{Op: "#" + formFieldID, Role: "module"})
+			stepStart = 1 // keep .value() as next mutation step
+		} else if rootIsIdent {
+			if existingID, ok := boundNode[rootIdent.Name]; ok {
+				// Continue directly from the existing forwardAs binding node!
+				prevID = existingID
+			} else {
+				prevID = addNode(FlowNode{Op: rootIdent.Name, Role: "module"})
+			}
+		} else {
+			prevID = addNode(FlowNode{Op: FormatExpr(chain.Root), Role: "module"})
+		}
+
+		var queryParts []string
+		flushQuery := func() {
+			if len(queryParts) == 0 {
+				return
+			}
+			qID := addNode(FlowNode{
+				Op:           strings.Join(queryParts, "."),
+				Role:         "query",
+				SourceTable:  enTable,
+				SourceColumn: enCol,
+			})
+			addEdge(prevID, qID, "", "flow")
+			prevID = qID
+			queryParts = nil
+		}
+
+		for i := stepStart; i < len(chain.Steps); i++ {
+			step := chain.Steps[i]
+
+			if prop, isProp := step.(*PropStep); isProp {
+				queryParts = append(queryParts, prop.Name)
+				continue
+			}
+
+			call := step.(*CallStep)
+			switch call.Name {
+			case "getUserSession":
+				// Compact mutation: md ---> userSession (when followed by forwardAs).
+				if i+1 < len(chain.Steps) {
+					if nextCall, ok := chain.Steps[i+1].(*CallStep); ok && nextCall.Name == "forwardAs" {
+						continue
+					}
+				}
+				id := addNode(FlowNode{Op: "getUserSession()", Role: "op"})
+				addEdge(prevID, id, "", "flow")
+				prevID = id
+
+			case "where", "is":
+				queryParts = append(queryParts, formatCallStep(call))
+
+			case "decrypt", "authenticate":
+				flushQuery()
+				opID := addNode(FlowNode{Op: call.Name, Role: "op"})
+				addEdge(prevID, opID, "", "flow")
+				// Attach cross-lane input edges for every bound variable argument!
+				for _, arg := range call.Args {
+					if ident, ok := arg.(*IdentExpr); ok {
+						if srcID, bound := boundNode[ident.Name]; bound {
+							addEdge(srcID, opID, ident.Name, "input")
+						}
+					}
+				}
+				prevID = opID
+
+			case "forwardAs":
+				flushQuery()
+				ident := call.Args[0].(*IdentExpr)
+				bID := addNode(FlowNode{
+					Op:       ident.Name,
+					Role:     "binding",
+					Binding:  ident.Name,
+					Redacted: isSensitiveBinding(ident.Name),
+				})
+				addEdge(prevID, bID, "", "flow")
+				boundNode[ident.Name] = bID
+				prevID = bID
+
+			case "render":
+				flushQuery()
+				sID := addNode(FlowNode{
+					Op:      "render",
+					Role:    "sink",
+					Binding: "#" + hook.ElementID,
+					Target:  "#" + hook.ElementID,
+				})
+				addEdge(prevID, sID, "", "flow")
+				prevID = sID
+
+			case "forwardToElement":
+				flushQuery()
+				targetID := call.Args[0].(*StringLit).Value
+				// If chained before forwardAs (e.g., md.authenticate().onFail().forwardToElement("login_error").forwardAs(userSession)),
+				// emit a side sink branch without replacing prevID!
+				hasLaterForwardAs := false
+				for j := i + 1; j < len(chain.Steps); j++ {
+					if c2, ok := chain.Steps[j].(*CallStep); ok && c2.Name == "forwardAs" {
+						hasLaterForwardAs = true
+						break
+					}
+				}
+				sID := addNode(FlowNode{
+					Op:      "→ #" + targetID,
+					Role:    "sink",
+					Binding: "#" + targetID,
+					Target:  "#" + targetID,
+				})
+				if hasLaterForwardAs {
+					addEdge(prevID, sID, "onFail", "input")
+				} else {
+					addEdge(prevID, sID, "", "flow")
+					prevID = sID
+				}
+
+			case "onFail", "logAudit":
+				// Metadata modifier attached to preceding op/fallback; kept compact in graphical flow.
+				continue
+
+			case "setSession":
+				flushQuery()
+				aID := addNode(FlowNode{Op: "setSession", Role: "action"})
+				addEdge(prevID, aID, "", "flow")
+				for _, arg := range call.Args {
+					if ident, ok := arg.(*IdentExpr); ok {
+						if srcID, bound := boundNode[ident.Name]; bound {
+							addEdge(srcID, aID, ident.Name, "input")
+						}
+					}
+				}
+				prevID = aID
+
+			case "redirect":
+				flushQuery()
+				rID := addNode(FlowNode{Op: formatCallStep(call), Role: "sink"})
+				addEdge(prevID, rID, "", "flow")
+				prevID = rID
+
+			case "trim", "toUpper", "toLower", "value":
+				flushQuery()
+				tID := addNode(FlowNode{Op: call.Name + "()", Role: "transform"})
+				addEdge(prevID, tID, "", "flow")
+				prevID = tID
+
+			default:
+				flushQuery()
+				oID := addNode(FlowNode{Op: formatCallStep(call), Role: "op"})
+				addEdge(prevID, oID, "", "flow")
+				for _, arg := range call.Args {
+					if ident, ok := arg.(*IdentExpr); ok {
+						if srcID, bound := boundNode[ident.Name]; bound {
+							addEdge(srcID, oID, ident.Name, "input")
+						}
+					}
+				}
+				prevID = oID
+			}
+		}
+		flushQuery()
 	}
 
 	return hf, nil
+}
+
+func formatCallStep(call *CallStep) string {
+	var b strings.Builder
+	b.WriteString(call.Name)
+	b.WriteByte('(')
+	for i, arg := range call.Args {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(FormatExpr(arg))
+	}
+	b.WriteByte(')')
+	return b.String()
 }
 
 // validateExprReferences verifies every identifier referenced in an expression

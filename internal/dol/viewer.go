@@ -8,7 +8,8 @@ import (
 )
 
 // RenderDolfViewerHTML generates a self-contained, zero-dependency, XSS-safe
-// visual HTML viewer for a .dolf (DOL-Flow) provenance document & receipt.
+// 100% graphical horizontal SVG viewer rendered directly from .dolf mutation
+// nodes and edges (no script parsing).
 func RenderDolfViewerHTML(doc *FlowDoc) string {
 	if doc == nil {
 		return "<!DOCTYPE html><html><body><p>Empty .dolf document</p></body></html>"
@@ -18,78 +19,29 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
 	rawJSONEscaped := html.EscapeString(string(rawJSONBytes))
 	rawJSONForJS := strings.ReplaceAll(string(rawJSONBytes), "</", `<\/`)
 
-	var hooksHTML strings.Builder
+	var metaSummary strings.Builder
 	for _, h := range doc.Hooks {
-		edgeByTarget := make(map[string][]FlowEdge)
-		for _, e := range h.Edges {
-			edgeByTarget[e.To] = append(edgeByTarget[e.To], e)
-		}
-
-		hooksHTML.WriteString(`<section class="hook-section">`)
-		hooksHTML.WriteString(`<div class="hook-header">`)
-		hooksHTML.WriteString(fmt.Sprintf(`<span class="hook-pill hook-%s">%s</span>`, html.EscapeString(strings.ToLower(h.Hook)), html.EscapeString(h.Hook)))
-		if h.FormID != "" {
-			hooksHTML.WriteString(fmt.Sprintf(`<span class="meta-chip">form: %s</span>`, html.EscapeString(h.FormID)))
-		}
-		if len(h.ForwardTargets) > 0 {
-			hooksHTML.WriteString(fmt.Sprintf(`<span class="meta-chip">forwards to: #%s</span>`, html.EscapeString(strings.Join(h.ForwardTargets, ", #"))))
-		}
-		hooksHTML.WriteString(fmt.Sprintf(`<span class="hook-counts">%d nodes &middot; %d edges</span>`, len(h.Nodes), len(h.Edges)))
-		hooksHTML.WriteString(`</div>`)
-
-		hooksHTML.WriteString(`<div class="dag-flow">`)
-		for i, node := range h.Nodes {
-			if i > 0 {
-				incoming := edgeByTarget[node.ID]
-				edgeLabels := make([]string, 0, len(incoming))
-				for _, e := range incoming {
-					edgeLabels = append(edgeLabels, fmt.Sprintf("%s → %s (%s)", e.From, e.To, e.Var))
+		for _, n := range h.Nodes {
+			if n.SourceTable != "" {
+				src := n.SourceTable
+				if n.SourceColumn != "" {
+					src += "." + n.SourceColumn
 				}
-				labelText := "next step"
-				if len(edgeLabels) > 0 {
-					labelText = strings.Join(edgeLabels, " · ")
-				}
-				hooksHTML.WriteString(`<div class="dag-arrow">`)
-				hooksHTML.WriteString(`<svg width="20" height="28" viewBox="0 0 20 28" aria-hidden="true"><line x1="10" y1="0" x2="10" y2="21" stroke="#38bdf8" stroke-width="2"/><polygon points="4,19 10,27 16,19" fill="#38bdf8"/></svg>`)
-				hooksHTML.WriteString(fmt.Sprintf(`<span class="edge-label">%s</span>`, html.EscapeString(labelText)))
-				hooksHTML.WriteString(`</div>`)
+				metaSummary.WriteString(fmt.Sprintf(`<span class="chip chip-green">enbase: %s</span>`, html.EscapeString(src)))
 			}
-
-			kindClass := kindCSSClass(node.Kind)
-			hooksHTML.WriteString(fmt.Sprintf(`<article class="node-card node-%s">`, kindClass))
-			hooksHTML.WriteString(`<div class="node-top">`)
-			hooksHTML.WriteString(fmt.Sprintf(`<span class="node-id">%s</span>`, html.EscapeString(node.ID)))
-			hooksHTML.WriteString(fmt.Sprintf(`<span class="kind-badge kind-%s">%s</span>`, kindClass, html.EscapeString(strings.ToUpper(node.Kind))))
-			if node.Binding != "" {
-				hooksHTML.WriteString(fmt.Sprintf(`<span class="binding-name">%s</span>`, html.EscapeString(node.Binding)))
-			}
-			if node.SourceTable != "" {
-				srcLabel := node.SourceTable
-				if node.SourceColumn != "" {
-					srcLabel += "." + node.SourceColumn
-				}
-				hooksHTML.WriteString(fmt.Sprintf(`<span class="enbase-badge">enbase: %s</span>`, html.EscapeString(srcLabel)))
-			}
-			if node.Line > 0 {
-				hooksHTML.WriteString(fmt.Sprintf(`<span class="line-num">L%d</span>`, node.Line))
-			}
-			hooksHTML.WriteString(`</div>`)
-
-			hooksHTML.WriteString(fmt.Sprintf(`<code class="node-expr">%s</code>`, html.EscapeString(node.Expr)))
-
-			if node.Redacted {
-				hooksHTML.WriteString(`<div class="node-val-row"><span class="val-label">Value:</span> <span class="val-redacted">REDACTED</span></div>`)
-			} else if node.Value != "" {
-				hooksHTML.WriteString(fmt.Sprintf(`<div class="node-val-row"><span class="val-label">Value:</span> <span class="val-live">%s</span></div>`, html.EscapeString(node.Value)))
-			}
-			hooksHTML.WriteString(`</article>`)
 		}
-		hooksHTML.WriteString(`</div></section>`)
+	}
+
+	sigText := "unsigned"
+	sigClass := "sig-unsigned"
+	if doc.ReceiptSignature != "" {
+		sigText = doc.ReceiptSignature
+		sigClass = "sig-signed"
 	}
 
 	var auditRowsHTML strings.Builder
 	if len(doc.AuditLog) == 0 {
-		auditRowsHTML.WriteString(`<tr><td colspan="5" class="muted">No runtime audit events recorded yet (static compile-time provenance).</td></tr>`)
+		auditRowsHTML.WriteString(`<tr><td colspan="5" class="muted">No runtime audit events recorded yet.</td></tr>`)
 	} else {
 		for _, ev := range doc.AuditLog {
 			target := ev.Table
@@ -114,13 +66,6 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
 		}
 	}
 
-	sigText := "unsigned"
-	sigClass := "sig-unsigned"
-	if doc.ReceiptSignature != "" {
-		sigText = doc.ReceiptSignature
-		sigClass = "sig-signed"
-	}
-
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -131,8 +76,8 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
   :root {
     --bg: #0b1120;
     --panel: #111827;
-    --card: #162033;
-    --border: #263449;
+    --canvas: #070d1a;
+    --border: #243247;
     --text: #e2e8f0;
     --muted: #94a3b8;
     --accent: #38bdf8;
@@ -147,189 +92,115 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
     background: var(--bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.5;
     padding: 20px;
   }
-  .container { max-width: 920px; margin: 0 auto; }
-  .header {
+  .wrap { max-width: 1160px; margin: 0 auto; }
+  .bar {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 18px 20px;
-    margin-bottom: 18px;
+    padding: 14px 18px;
+    margin-bottom: 16px;
   }
-  .header-top {
+  .bar-top {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
   }
-  h1 { margin: 0; font-size: 20px; color: #f8fafc; }
-  .element-tag { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .toolbar { display: flex; gap: 8px; }
+  h1 { margin: 0; font-size: 18px; color: #f8fafc; }
+  .el-id { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .btns { display: flex; gap: 8px; }
   .btn {
     background: #1e293b;
     color: #e2e8f0;
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 6px 12px;
-    font-size: 13px;
+    font-size: 12px;
     cursor: pointer;
   }
-  .btn:hover { background: #263449; }
   .btn-primary { background: #0284c7; border-color: #0369a1; color: #fff; }
-  .btn-primary:hover { background: #0369a1; }
-  .meta-grid {
+  .meta {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px 18px;
-    margin-top: 12px;
-    font-size: 13px;
+    align-items: center;
+    gap: 8px 14px;
+    margin-top: 10px;
+    font-size: 12px;
     color: var(--muted);
   }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .sig-bar {
+  .chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #1e293b;
+    color: #cbd5e1;
+  }
+  .chip-green {
+    background: rgba(52, 211, 153, 0.14);
+    color: var(--green);
+    border: 1px solid rgba(52, 211, 153, 0.35);
+  }
+  .sig {
     margin-top: 10px;
-    padding: 8px 10px;
+    padding: 7px 10px;
     border-radius: 8px;
     font-size: 12px;
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     word-break: break-all;
   }
-  .sig-signed { background: rgba(52, 211, 153, 0.1); border: 1px solid rgba(52, 211, 153, 0.35); color: var(--green); }
-  .sig-unsigned { background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.35); color: var(--amber); }
-  .hook-section {
+  .sig-signed { background: rgba(52, 211, 153, 0.1); border: 1px solid rgba(52, 211, 153, 0.3); color: var(--green); }
+  .sig-unsigned { background: rgba(251, 191, 36, 0.1); border: 1px solid rgba(251, 191, 36, 0.3); color: var(--amber); }
+  .hook-box {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px 20px;
-    margin-bottom: 18px;
+    padding: 14px 16px;
+    margin-bottom: 16px;
   }
-  .hook-header {
+  .hook-title {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
+    font-size: 13px;
   }
   .hook-pill {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-weight: 600;
-    font-size: 13px;
+    font-weight: 700;
+    font-size: 12px;
     padding: 3px 10px;
     border-radius: 999px;
-  }
-  .hook-onrender { background: rgba(56, 189, 248, 0.16); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.35); }
-  .hook-onclick { background: rgba(192, 132, 252, 0.16); color: var(--purple); border: 1px solid rgba(192, 132, 252, 0.35); }
-  .meta-chip {
-    font-size: 12px;
-    background: #1e293b;
-    color: #cbd5e1;
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-  .hook-counts { margin-left: auto; font-size: 12px; color: var(--muted); }
-  .dag-flow { display: flex; flex-direction: column; align-items: stretch; }
-  .dag-arrow {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 2px 0 2px 24px;
-  }
-  .edge-label {
-    font-size: 12px;
+    background: rgba(56, 189, 248, 0.14);
     color: var(--accent);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: rgba(56, 189, 248, 0.1);
-    padding: 2px 8px;
-    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
   }
-  .node-card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-left: 4px solid var(--accent);
+  .hook-pill.onclick {
+    background: rgba(192, 132, 252, 0.14);
+    color: var(--purple);
+    border-color: rgba(192, 132, 252, 0.35);
+  }
+  .svg-scroll {
+    background: var(--canvas);
+    border: 1px solid #1a263a;
     border-radius: 10px;
-    padding: 12px 14px;
-  }
-  .node-source { border-left-color: var(--accent); }
-  .node-query { border-left-color: var(--green); }
-  .node-transform { border-left-color: var(--amber); }
-  .node-action { border-left-color: var(--purple); }
-  .node-sink { border-left-color: #22d3ee; }
-  .node-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  .node-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; color: #f8fafc; font-size: 13px; }
-  .kind-badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 5px;
-    letter-spacing: 0.04em;
-  }
-  .kind-source { background: rgba(56, 189, 248, 0.15); color: var(--accent); }
-  .kind-query { background: rgba(52, 211, 153, 0.15); color: var(--green); }
-  .kind-transform { background: rgba(251, 191, 36, 0.15); color: var(--amber); }
-  .kind-action { background: rgba(192, 132, 252, 0.15); color: var(--purple); }
-  .kind-sink { background: rgba(34, 211, 238, 0.15); color: #22d3ee; }
-  .binding-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: #f1f5f9; font-weight: 600; }
-  .enbase-badge {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px;
-    background: rgba(52, 211, 153, 0.14);
-    color: var(--green);
-    border: 1px solid rgba(52, 211, 153, 0.3);
-    padding: 1px 8px;
-    border-radius: 999px;
-  }
-  .line-num { margin-left: auto; font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-  .node-expr {
-    display: block;
-    background: #0b1120;
-    border: 1px solid #1e293b;
-    border-radius: 6px;
-    padding: 8px 10px;
-    font-size: 13px;
-    color: #cbd5e1;
     overflow-x: auto;
+    padding: 14px;
   }
-  .node-val-row { margin-top: 8px; font-size: 13px; display: flex; align-items: center; gap: 8px; }
-  .val-label { color: var(--muted); }
-  .val-live {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: rgba(34, 211, 238, 0.12);
-    color: #67e8f9;
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-weight: 600;
-  }
-  .val-redacted {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    background: rgba(248, 113, 113, 0.14);
-    color: var(--red);
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    padding: 2px 8px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .audit-panel {
+  .audit-box {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px 20px;
-    margin-bottom: 18px;
+    padding: 14px 16px;
   }
-  .audit-panel h2 { margin: 0 0 12px 0; font-size: 15px; color: #f8fafc; }
+  .audit-box h2 { margin: 0 0 10px 0; font-size: 14px; color: #f8fafc; }
   table { width: 100%%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); }
   .audit-pill {
     background: #1e293b;
     color: #93c5fd;
@@ -339,16 +210,16 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
     font-weight: 600;
   }
   .muted { color: var(--muted); }
-  .raw-panel {
+  .raw-box {
     display: none;
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 12px;
-    padding: 16px 20px;
+    padding: 14px 16px;
   }
-  .raw-panel pre {
+  .raw-box pre {
     margin: 0;
-    background: #0b1120;
+    background: var(--canvas);
     padding: 14px;
     border-radius: 8px;
     overflow: auto;
@@ -358,43 +229,293 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
 </style>
 </head>
 <body>
-<div class="container">
-  <header class="header">
-    <div class="header-top">
-      <h1>DOL-Flow Audit <span class="element-tag">#%s</span></h1>
-      <div class="toolbar">
+<div class="wrap">
+  <header class="bar">
+    <div class="bar-top">
+      <h1>DOL-Flow (.dolf) <span class="el-id">#%s</span></h1>
+      <div class="btns">
         <button type="button" class="btn" id="toggleRawBtn">Raw .dolf JSON</button>
-        <button type="button" class="btn btn-primary" id="downloadDolfBtn">Export .dolf</button>
+        <button type="button" class="btn btn-primary" id="downloadBtn">Export .dolf</button>
       </div>
     </div>
-    <div class="meta-grid">
-      <span><strong>Format:</strong> <span class="mono">%s</span></span>
-      <span><strong>Route:</strong> <span class="mono">%s</span></span>
-      <span><strong>Source:</strong> <span class="mono">%s</span></span>
+    <div class="meta">
+      <span>Route: <strong class="mono">%s</strong></span>
+      <span>Source: <strong class="mono">%s</strong></span>
+      %s
     </div>
-    <div class="sig-bar %s"><strong>Receipt Signature:</strong> %s</div>
+    <div class="sig %s"><strong>Receipt:</strong> %s</div>
   </header>
 
   <div id="visualView">
-    %s
-    <section class="audit-panel">
+    <div id="flowRoot"></div>
+    <section class="audit-box">
       <h2>Audit Trail &#119964; (%d event(s))</h2>
-      <table>
-        <thead>
-          <tr><th>Timestamp</th><th>Action</th><th>Scope</th><th>Target</th><th>Message</th></tr>
-        </thead>
-        <tbody>%s</tbody>
-      </table>
+      <div style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Timestamp</th><th>Action</th><th>Scope</th><th>Target</th><th>Message</th></tr></thead>
+          <tbody>%s</tbody>
+        </table>
+      </div>
     </section>
   </div>
 
-  <section class="raw-panel" id="rawView">
+  <section class="raw-box" id="rawView">
     <pre>%s</pre>
   </section>
 </div>
 <script>
 (function () {
-  var docData = %s;
+  var doc = %s;
+  var NS = 'http://www.w3.org/2000/svg';
+
+  function svgEl(tag, attrs, text) {
+    var el = document.createElementNS(NS, tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) { el.setAttribute(k, attrs[k]); });
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function boxWidth(node) {
+    var valText = node.redacted ? 'REDACTED' : (node.value || '');
+    var subText = (node.role === 'sink' && node.target) ? node.target : '';
+    var base = Math.max((node.op || '').length, valText.length, subText.length);
+    return Math.max(76, Math.min(390, base * 7.8 + 30));
+  }
+
+  var PALETTE = {
+    module:    { fill: '#0f253d', stroke: '#38bdf8', text: '#e0f2fe' },
+    binding:   { fill: '#172554', stroke: '#60a5fa', text: '#dbeafe' },
+    op:        { fill: '#1e1b4b', stroke: '#a78bfa', text: '#ede9fe' },
+    query:     { fill: '#064e3b', stroke: '#34d399', text: '#d1fae5' },
+    transform: { fill: '#451a03', stroke: '#fbbf24', text: '#fef3c7' },
+    action:    { fill: '#3b0764', stroke: '#c084fc', text: '#f3e8ff' },
+    sink:      { fill: '#083344', stroke: '#22d3ee', text: '#cffafe' }
+  };
+
+  // Pure graph layout directly from .dolf nodes + edges (zero script parsing).
+  function renderHookSVG(hook) {
+    var nodes = hook.nodes || [];
+    var edges = hook.edges || [];
+    var byId = {};
+    nodes.forEach(function (n) { byId[n.id] = n; });
+
+    var flowNext = {};
+    var hasFlowIn = {};
+    var inputEdges = [];
+
+    edges.forEach(function (e) {
+      if (e.kind === 'input') {
+        inputEdges.push(e);
+      } else {
+        if (!flowNext[e.from]) {
+          flowNext[e.from] = e.to;
+          hasFlowIn[e.to] = true;
+        } else {
+          inputEdges.push(e);
+        }
+      }
+    });
+
+    // Build horizontal lanes by following flowNext chains from roots.
+    var visited = {};
+    var lanes = [];
+    nodes.forEach(function (n) {
+      if (hasFlowIn[n.id] || visited[n.id]) return;
+      var lane = [];
+      var cur = n.id;
+      while (cur && byId[cur] && !visited[cur]) {
+        visited[cur] = true;
+        lane.push(byId[cur]);
+        cur = flowNext[cur];
+      }
+      if (lane.length > 0) lanes.push(lane);
+    });
+    nodes.forEach(function (n) {
+      if (!visited[n.id]) {
+        visited[n.id] = true;
+        lanes.push([n]);
+      }
+    });
+
+    var gapX = 44;
+    var laneGapY = 96;
+    var startX = 20;
+    var startY = 26;
+    var boxH = 44;
+
+    var layoutById = {};
+    var laneItems = lanes.map(function (lane, laneIdx) {
+      var x = startX;
+      var y = startY + laneIdx * laneGapY;
+      return lane.map(function (n) {
+        var w = boxWidth(n);
+        var it = { node: n, lane: laneIdx, x: x, y: y, w: w, h: boxH };
+        layoutById[n.id] = it;
+        x += w + gapX;
+        return it;
+      });
+    });
+
+    // Shift downstream consumers right of upstream input bindings so drop-in arrows stay strictly left-to-right.
+    for (var pass = 0; pass < 3; pass++) {
+      inputEdges.forEach(function (e) {
+        var s = layoutById[e.from];
+        var t = layoutById[e.to];
+        if (!s || !t || s.lane === t.lane) return;
+        var neededX = s.x + s.w + 26;
+        if (t.x < neededX) {
+          var shift = neededX - t.x;
+          var arr = laneItems[t.lane];
+          var moving = false;
+          for (var i = 0; i < arr.length; i++) {
+            if (arr[i].node.id === t.node.id) moving = true;
+            if (moving) arr[i].x += shift;
+          }
+        }
+      });
+    }
+
+    var maxX = 480;
+    laneItems.forEach(function (arr) {
+      arr.forEach(function (it) {
+        if (it.x + it.w + 30 > maxX) maxX = it.x + it.w + 30;
+      });
+    });
+    var totalH = Math.max(110, startY + laneItems.length * laneGapY + 12);
+
+    var svg = svgEl('svg', { width: maxX, height: totalH, viewBox: '0 0 ' + maxX + ' ' + totalH });
+    var defs = svgEl('defs');
+    var mFlow = svgEl('marker', { id: 'arrowFlow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' });
+    mFlow.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: '#38bdf8' }));
+    defs.appendChild(mFlow);
+    var mIn = svgEl('marker', { id: 'arrowIn', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' });
+    mIn.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: '#60a5fa' }));
+    defs.appendChild(mIn);
+    svg.appendChild(defs);
+
+    // 1. Horizontal same-lane arrows
+    laneItems.forEach(function (arr) {
+      for (var i = 0; i < arr.length - 1; i++) {
+        var a = arr[i], b = arr[i + 1];
+        var yMid = a.y + a.h / 2;
+        svg.appendChild(svgEl('line', {
+          x1: a.x + a.w,
+          y1: yMid,
+          x2: b.x - 2,
+          y2: yMid,
+          stroke: '#38bdf8',
+          'stroke-width': '2',
+          'marker-end': 'url(#arrowFlow)'
+        }));
+      }
+    });
+
+    // 2. Orthogonal cross-lane variable drop-in arrows
+    var targetDropCount = {};
+    inputEdges.forEach(function (e) {
+      var s = layoutById[e.from];
+      var t = layoutById[e.to];
+      if (!s || !t) return;
+      var idx = targetDropCount[t.node.id] || 0;
+      targetDropCount[t.node.id] = idx + 1;
+
+      var xStart = s.x + s.w;
+      var yStart = s.y + s.h / 2;
+      var xTurn = t.x + Math.min(t.w / 2, 28 + idx * 24);
+      var yEnd = (s.y < t.y) ? (t.y - 2) : (t.y + t.h + 2);
+      var d = 'M ' + xStart + ' ' + yStart + ' L ' + xTurn + ' ' + yStart + ' L ' + xTurn + ' ' + yEnd;
+      svg.appendChild(svgEl('path', {
+        d: d,
+        fill: 'none',
+        stroke: '#60a5fa',
+        'stroke-width': '2',
+        'stroke-dasharray': '5 3',
+        'marker-end': 'url(#arrowIn)'
+      }));
+    });
+
+    // 3. Draw graphical boxes + labels + live values
+    laneItems.forEach(function (arr) {
+      arr.forEach(function (it) {
+        var n = it.node;
+        var pal = PALETTE[n.role] || PALETTE.op;
+        var sub = (n.role === 'sink' && n.target && n.op !== n.target) ? n.target : '';
+        var val = n.redacted ? 'REDACTED' : (n.value || '');
+
+        var g = svgEl('g');
+        g.appendChild(svgEl('rect', {
+          x: it.x,
+          y: it.y,
+          width: it.w,
+          height: it.h,
+          rx: n.role === 'binding' ? '22' : '8',
+          fill: pal.fill,
+          stroke: pal.stroke,
+          'stroke-width': '1.8'
+        }));
+        g.appendChild(svgEl('text', {
+          x: it.x + it.w / 2,
+          y: it.y + (sub ? 19 : 27),
+          'text-anchor': 'middle',
+          fill: pal.text,
+          'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          'font-size': '12.5',
+          'font-weight': '600'
+        }, n.op));
+        if (sub) {
+          g.appendChild(svgEl('text', {
+            x: it.x + it.w / 2,
+            y: it.y + 35,
+            'text-anchor': 'middle',
+            fill: '#94a3b8',
+            'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            'font-size': '12'
+          }, sub));
+        }
+        if (val) {
+          g.appendChild(svgEl('text', {
+            x: it.x + it.w / 2,
+            y: it.y + it.h + 16,
+            'text-anchor': 'middle',
+            fill: n.redacted ? '#f87171' : '#34d399',
+            'font-family': 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            'font-size': '12',
+            'font-weight': '600'
+          }, val));
+        }
+        svg.appendChild(g);
+      });
+    });
+
+    return svg;
+  }
+
+  var flowRoot = document.getElementById('flowRoot');
+  (doc.hooks || []).forEach(function (hook) {
+    var box = document.createElement('section');
+    box.className = 'hook-box';
+
+    var title = document.createElement('div');
+    title.className = 'hook-title';
+    var pill = document.createElement('span');
+    pill.className = 'hook-pill ' + (hook.hook === 'onClick' ? 'onclick' : '');
+    pill.textContent = hook.hook;
+    title.appendChild(pill);
+    if (hook.formId) {
+      var fc = document.createElement('span');
+      fc.className = 'chip';
+      fc.textContent = 'form: ' + hook.formId;
+      title.appendChild(fc);
+    }
+    box.appendChild(title);
+
+    var scroll = document.createElement('div');
+    scroll.className = 'svg-scroll';
+    scroll.appendChild(renderHookSVG(hook));
+    box.appendChild(scroll);
+    flowRoot.appendChild(box);
+  });
+
   var toggleBtn = document.getElementById('toggleRawBtn');
   var visualView = document.getElementById('visualView');
   var rawView = document.getElementById('rawView');
@@ -403,14 +524,15 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
     showingRaw = !showingRaw;
     visualView.style.display = showingRaw ? 'none' : 'block';
     rawView.style.display = showingRaw ? 'block' : 'none';
-    toggleBtn.textContent = showingRaw ? 'Visual Flow' : 'Raw .dolf JSON';
+    toggleBtn.textContent = showingRaw ? 'Graphical Flow' : 'Raw .dolf JSON';
   });
-  document.getElementById('downloadDolfBtn').addEventListener('click', function () {
-    var blob = new Blob([JSON.stringify(docData, null, 2)], { type: 'application/json' });
+
+  document.getElementById('downloadBtn').addEventListener('click', function () {
+    var blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
-    a.download = (docData.elementId || 'cell') + '.dolf';
+    a.download = (doc.elementId || 'cell') + '.dolf';
     a.click();
     URL.revokeObjectURL(url);
   });
@@ -421,24 +543,14 @@ func RenderDolfViewerHTML(doc *FlowDoc) string {
 `,
 		html.EscapeString(doc.ElementID),
 		html.EscapeString(doc.ElementID),
-		html.EscapeString(doc.Format),
 		html.EscapeString(doc.Route),
 		html.EscapeString(doc.SourceFile),
+		metaSummary.String(),
 		sigClass,
 		html.EscapeString(sigText),
-		hooksHTML.String(),
 		len(doc.AuditLog),
 		auditRowsHTML.String(),
 		rawJSONEscaped,
 		rawJSONForJS,
 	)
-}
-
-func kindCSSClass(kind string) string {
-	switch strings.ToLower(kind) {
-	case "source", "query", "transform", "action", "sink":
-		return strings.ToLower(kind)
-	default:
-		return "transform"
-	}
 }
