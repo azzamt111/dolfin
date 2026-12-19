@@ -144,10 +144,16 @@ After running `dolfin build`, the application directory becomes:
 my_app/
 ├── cmd/
 │   └── build/
+│       ├── Dockerfile                # Minimal container image bundling backend + frontend + enbase config
+│       ├── docker-compose.yaml       # Instant VPS stack (app + optional local PostgreSQL enbase service)
 │       ├── backend/
-│       │   └── app_<uuid>[.exe]      # Go-compiled native backend binary (OS-dependent extension)
-│       └── frontend/
-│           └── app_<uuid>.html       # Compiled frontend HTML artifact paired by the same UUID
+│       │   ├── app_<uuid>[.exe]      # Host-native Go binary (for local execution)
+│       │   └── app_<uuid>_linux      # Static linux/amd64 Go binary (CGO_ENABLED=0) for Docker/VPS
+│       ├── frontend/
+│       │   └── app_<uuid>.html       # Compiled frontend HTML artifact paired by the same UUID
+│       └── enbase/
+│           ├── enbase.yaml           # Snapshot of non-secret enbase config for self-contained deployment
+│           └── schema.yaml           # Snapshot of typed enbase schema
 ├── enbase/
 │   ├── enbase.yaml
 │   └── schema.yaml
@@ -173,6 +179,30 @@ my_app/
     - **Linux / macOS:** no extension (e.g., `app_<uuid>`)
   - *(Note: If `dolfin` also persists intermediate generated Go source prior to `go build`, Go requires `.go` for compilable source files; for the final compiled native binary, OS-native naming—`.exe` on Windows and extensionless on Unix—is standard and directly runnable without a wrapper.)*
 - **Frontend Output (`cmd/build/frontend/app_<uuid>.html`):** Holds the compiled/processed HTML artifact paired with the backend build.
+
+### 2.4 Instant VPS Deployment (`Dockerfile` & `docker-compose.yaml`)
+
+Because Go supports zero-dependency static cross-compilation (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`), `dolfin build` makes `cmd/build/` a **self-contained VPS deployment bundle** by also generating `Dockerfile` and `docker-compose.yaml`:
+
+- **`cmd/build/Dockerfile`:**
+  - Uses a minimal base image (`alpine:3.21` or `gcr.io/distroless/static-debian12`)—**no Go toolchain or `.dol` source files are needed on the VPS**.
+  - Copies only `backend/app_<uuid>_linux`, `frontend/app_<uuid>.html`, and `enbase/{enbase.yaml,schema.yaml}`.
+  - **Never bakes `.env` or secrets into the image.** All credentials (`ENBASE_PASSWORD`, `ENBASE_MASTER_KEY`, `DOLFIN_SESSION_SECRET`, `ENBASE_API_KEY`) are supplied at container runtime.
+- **`cmd/build/docker-compose.yaml`:**
+  - Launches the compiled DOL-Fin application container (`app`, exposing HTTP port `8080`, reading `.env` on the VPS).
+  - **Mode-aware database provisioning:**
+    - When `enbase.mode: local` with `driver: postgres`, `docker-compose.yaml` automatically includes the companion `enbase` PostgreSQL service (`postgres:17-alpine`) with a persistent named volume (`enbase_data`), healthcheck, and internal network wired to `ENBASE_PASSWORD`.
+    - When `enbase.mode: online` or `namespace`, `docker-compose.yaml` runs the app container alone and connects directly to the external/namespaced `enbase` endpoint.
+
+#### VPS Deployment Workflow
+
+```bash
+# 1. Build locally or in CI
+dolfin build
+
+# 2. Copy cmd/build/ to the VPS, place your production .env beside docker-compose.yaml, and start
+docker compose up -d --build
+```
 
 ---
 
@@ -573,6 +603,61 @@ internal/element/
 - **`RenderContext` (`onRender` — load/reload only):** Thread-safe collector allowing independent `onRender` DAG cells to run concurrently and write their `.render()` outputs. `RenderHTML` escapes all values via `html.EscapeString` (preventing XSS by default) and injects them into matching `#<id>` elements (inner text for container/button elements, `placeholder` for `<input>` elements).
 - **`ActionContext` (`onClick` — button click only):** Intentionally **does not expose `.Render()`**. Reads form-flagged inputs via `.Value("<field_id>")` (restricted strictly to allowed form fields) and queues target DOM updates via `.ForwardToElement("<target_id>", val)`, serialized as `{"updates": {"<target_id>": "..."}}`.
 - **Client Bridge (`bridge.go`):** Automatically injected before `</body>` on pages containing `onClick` buttons. Intercepts clicks, collects `form="<form_id>"` fields, `POST`s with `X-Dolfin-Action: 1`, and applies `updates` via `el.textContent` (never `innerHTML`) or navigates on `redirect`.
+
+---
+
+## Chapter 7: Built-In UI Auditability & `.dolf` (DOL-Flow) Provenance Inspector
+
+### 7.1 Per-Element Auditability in the Running UI
+
+In alignment with `paper.pdf` (Invariant 2.4 *Intrinsic Provenance Graph* and Section 6 *Cryptographic Execution Receipts*), every `.dol`-backed UI element—display field, cell, or button—carries built-in provenance auditability:
+
+1. **Compile-Time Provenance Extraction (`internal/dol/`):**
+   - For every `.dol` file, the semantic validator constructs the static Directed Acyclic Graph $G = (V, E)$ of all sources, transformations, `.where(...).is(...)` filters, immutable `.forwardAs(...)` bindings, `.orDefault().logAudit()` fallbacks, `.forwardToElement(...)` targets, and `.render()` sinks.
+   - Serializes each element's variable flow into the **`.dolf` (DOL-Flow)** format (`dolf-v1`), laying the foundation for dedicated `.dolf` inspection tooling.
+2. **Automatic HTML Tagging (`data-dol-audit`):**
+   - During SSR rendering (`internal/element/render.go`), every bound element is automatically annotated with `data-dol-audit="/_dolfin/audit/<route>/<element_id>"`—requiring zero extra markup from application developers.
+3. **Frontend Right-Click `[Audit]` Menu (`internal/element/bridge.go`):**
+   - Right-clicking any `[data-dol-audit]` element opens a lightweight context menu featuring **`[Audit]`**.
+   - Clicking **`[Audit]`** fetches the element's live `.dolf` execution receipt from the Go backend and opens an inline **DOL-Flow Inspector** modal displaying:
+     - Step-by-step variable flow (`nodes` and `edges`) for `onRender` and/or `onClick`,
+     - Originating `enbase` table/column lineage,
+     - Append-only audit log entries ($\mathcal{A}$) recorded during execution,
+     - Cryptographic receipt signature (`hmac-sha256:...`) and an **Export `.dolf`** download action.
+
+### 7.2 `.dolf` (DOL-Flow `dolf-v1`) Prototype Schema
+
+```json
+{
+  "format": "dolf-v1",
+  "route": "/loans_page/[userID]",
+  "elementId": "loan_amount",
+  "sourceFile": "app/loans_page/[userID]/loan_amount.dol",
+  "hooks": [
+    {
+      "hook": "onRender",
+      "nodes": [
+        { "id": "n1", "kind": "source", "binding": "userSession",     "expr": "md.getUserSession()", "redacted": true },
+        { "id": "n2", "kind": "query",  "binding": "loansAmountData", "expr": "en.decrypt(userSession).loans.amount.where(createdAt).is(time.now)", "sourceTable": "loans", "sourceColumn": "amount", "value": "125000.50" },
+        { "id": "n3", "kind": "sink",   "binding": "#loan_amount",    "expr": "loansAmountData.trim().render()", "value": "125000.50" }
+      ],
+      "edges": [
+        { "from": "n1", "to": "n2", "var": "userSession" },
+        { "from": "n2", "to": "n3", "var": "loansAmountData" }
+      ]
+    }
+  ],
+  "auditLog": [],
+  "receiptSignature": "hmac-sha256:..."
+}
+```
+
+### 7.3 Security & Compliance Safeguards
+
+- **Automatic Redaction:** Sensitive bindings (passwords, password hashes, raw session tokens, secrets) are always marked `redacted: true` and rendered as `[REDACTED]` in live `.dolf` receipts so provenance edges remain transparent without exposing credentials.
+- **Cryptographic Receipts:** Receipts are signed via HMAC-SHA256 over their canonical `.dolf` payload (`SignReceipt` / `VerifyReceipt`) so external auditors can detect tampering.
+- **CLI Verification (`dolfin check`):** Validates all `.dol` files across `app/` against `enbase/enbase.yaml`, `enbase/schema.yaml`, and sibling `index.html` files, building and verifying every element's `.dolf` provenance DAG before `dolfin build`.
+
 
 
 

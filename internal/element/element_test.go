@@ -129,6 +129,36 @@ func TestRenderHTMLInjectsEscapedValuesAndClientBridge(t *testing.T) {
 	}
 }
 
+func TestRenderHTMLWithAuditAnnotationsAndContextMenuBridge(t *testing.T) {
+	ctx := NewRenderContext()
+	ctx.Render("loan_amount", "250000.00")
+
+	out, err := RenderHTMLWithConfig(sampleLoginHTML, ctx, BridgeConfig{
+		Clicks: []ClickBinding{
+			{ButtonID: "login_button", FormID: "login_form", Endpoint: "/_dolfin/click/login_page/login_button"},
+		},
+		Audits: []AuditBinding{
+			{ElementID: "loan_amount", Endpoint: "/_dolfin/audit/loans_page/loan_amount"},
+			{ElementID: "login_button", Endpoint: "/_dolfin/audit/login_page/login_button"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RenderHTMLWithConfig failed: %v", err)
+	}
+
+	for _, want := range []string{
+		`data-dol-audit="/_dolfin/audit/loans_page/loan_amount">250000.00</span>`,
+		`data-dol-audit="/_dolfin/audit/login_page/login_button"`,
+		`'[Audit]'`,
+		`'Export .dolf'`,
+		`data-dolfin-audit-menu`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("rendered audit HTML missing %q:\n%s", want, out)
+		}
+	}
+}
+
 func TestActionContextValueAndForwardToElement(t *testing.T) {
 	// 1. JSON click payload from client bridge.
 	jsonBody := `{"fields":{"email_input":"alice@bank.example","password_input":"secret123","unrelated_search":"sneaky"}}`

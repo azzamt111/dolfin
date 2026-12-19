@@ -69,11 +69,19 @@ type byteReplacement struct {
 
 var attrPlaceholderRe = regexp.MustCompile(`(?i)\bplaceholder\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
 var attrStyleRe = regexp.MustCompile(`(?i)\bstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
+var attrAuditRe = regexp.MustCompile(`(?i)\bdata-dol-audit\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)`)
 
 // RenderHTML injects HTML-escaped onRender values from ctx into rawHTML and,
 // when clickBindings are present, injects DOL-Fin's minimal client click bridge
 // before </body>.
 func RenderHTML(rawHTML string, ctx *RenderContext, clickBindings []ClickBinding) (string, error) {
+	return RenderHTMLWithConfig(rawHTML, ctx, BridgeConfig{Clicks: clickBindings})
+}
+
+// RenderHTMLWithConfig injects HTML-escaped onRender values, annotates every
+// audited element with data-dol-audit="<endpoint>", and injects the DOL-Fin
+// client click + right-click [Audit] bridge before </body>.
+func RenderHTMLWithConfig(rawHTML string, ctx *RenderContext, cfg BridgeConfig) (string, error) {
 	idx, err := ParsePageIndex(rawHTML)
 	if err != nil {
 		return "", err
@@ -84,18 +92,38 @@ func RenderHTML(rawHTML string, ctx *RenderContext, clickBindings []ClickBinding
 		patches = ctx.Snapshot()
 	}
 
+	auditByID := make(map[string]string, len(cfg.Audits))
+	for _, a := range cfg.Audits {
+		auditByID[a.ElementID] = a.Endpoint
+	}
+
+	// Collect all unique element IDs touched by either RenderContext or AuditBindings.
+	touched := make(map[string]bool, len(patches)+len(auditByID))
+	for id := range patches {
+		touched[id] = true
+	}
+	for id := range auditByID {
+		touched[id] = true
+	}
+
 	var edits []byteReplacement
-	for id, patch := range patches {
+	for id := range touched {
 		info, ok := idx.Elements[id]
 		if !ok {
 			return "", fmt.Errorf("element render: id %q not found in index.html", id)
 		}
+
+		patch := patches[id]
+		auditEndpoint := auditByID[id]
 
 		openTag := rawHTML[info.StartOffset:info.OpenTagEnd]
 		updatedOpenTag := openTag
 
 		if patch.Style != "" {
 			updatedOpenTag = upsertHTMLAttr(updatedOpenTag, attrStyleRe, "style", html.EscapeString(patch.Style))
+		}
+		if auditEndpoint != "" {
+			updatedOpenTag = upsertHTMLAttr(updatedOpenTag, attrAuditRe, "data-dol-audit", html.EscapeString(auditEndpoint))
 		}
 
 		if info.IsVoid && info.Tag == "input" {
@@ -137,8 +165,8 @@ func RenderHTML(rawHTML string, ctx *RenderContext, clickBindings []ClickBinding
 		rendered = rendered[:e.start] + e.text + rendered[e.end:]
 	}
 
-	if len(clickBindings) > 0 {
-		script := ClientBridgeScript(clickBindings)
+	if len(cfg.Clicks) > 0 || len(cfg.Audits) > 0 {
+		script := ClientBridgeScriptWithConfig(cfg)
 		bodyClose := strings.LastIndex(strings.ToLower(rendered), "</body>")
 		if bodyClose >= 0 {
 			rendered = rendered[:bodyClose] + script + "\n" + rendered[bodyClose:]

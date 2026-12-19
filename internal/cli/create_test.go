@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"dolfin/internal/dol"
 )
 
 func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
@@ -51,6 +53,11 @@ func TestCreateAppScaffoldsExpectedTree(t *testing.T) {
 	for _, file := range expectedFiles {
 		if _, err := os.Stat(file); err != nil {
 			t.Fatalf("expected file %q to exist: %v", file, err)
+		}
+		if strings.HasSuffix(file, ".dol") {
+			if _, err := dol.ParseFile(file); err != nil {
+				t.Fatalf("starter .dol file %q failed Chop 2 parser: %v", file, err)
+			}
 		}
 	}
 
@@ -196,5 +203,55 @@ func TestEnbaseInitAndStatusCLI(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("enbase status missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestDolfinCheckCLIValidAndInvalidProject(t *testing.T) {
+	origDir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd failed: %v", err)
+	}
+	base := t.TempDir()
+	root, err := CreateApp(base, "checked_app")
+	if err != nil {
+		t.Fatalf("CreateApp failed: %v", err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("os.Chdir failed: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origDir) })
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"check"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("dolfin check failed on valid starter app (code %d): %s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"dolfin check passed: validated 6 .dol cell(s)",
+		"/login_page #login_button (onRender+onClick)",
+		"/loans_page/[userID] #loan_amount (onRender)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("dolfin check output missing %q:\n%s", want, out)
+		}
+	}
+
+	// Introduce an illegal .render() inside onClick and verify dolfin check catches it.
+	badDol := `import element
+element.get("login_button").onClick(() {
+     "forbidden".render();
+});
+`
+	if err := os.WriteFile(filepath.Join(root, "app", "login_page", "login_button.dol"), []byte(badDol), 0o644); err != nil {
+		t.Fatalf("write bad dol: %v", err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"check"}, &stdout, &stderr); code == 0 {
+		t.Fatalf("expected dolfin check to fail on .render() inside onClick")
+	}
+	if !strings.Contains(stderr.String(), ".render() is prohibited inside onClick") {
+		t.Fatalf("unexpected stderr: %s", stderr.String())
 	}
 }
