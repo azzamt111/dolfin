@@ -228,6 +228,9 @@ func LoadConfig(projectDir string) (*Config, error) {
 	}
 
 	if cfg.Mode == ModeLocal {
+		if envHost := strings.TrimSpace(os.Getenv("ENBASE_HOST")); envHost != "" {
+			cfg.Local.Host = envHost
+		}
 		switch cfg.Local.Driver {
 		case "", "file", "postgres":
 			if cfg.Local.Driver == "" {
