@@ -261,8 +261,20 @@ func main() {
 	b.WriteString("\nfunc (rt *appRuntime) buildMux() *http.ServeMux {\n")
 	b.WriteString("\tmux := http.NewServeMux()\n")
 
-	// Audit endpoint: GET /_dolfin/audit/<routeKey>/<elementID>
-	b.WriteString(`	mux.HandleFunc("/_dolfin/audit/", func(w http.ResponseWriter, r *http.Request) {
+	// Audit endpoints:
+	//   GET /_dolfin/audit/view/<routeKey>/<elementID> -> visual .dolf HTML viewer
+	//   GET /_dolfin/audit/<routeKey>/<elementID>      -> raw signed .dolf JSON
+	b.WriteString(`	mux.HandleFunc("/_dolfin/audit/view/", func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimPrefix(r.URL.Path, "/_dolfin/audit/view/")
+		doc, ok := rt.receipts.get(key)
+		if !ok {
+			http.Error(w, "audit flow not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(dol.RenderDolfViewerHTML(doc)))
+	})
+	mux.HandleFunc("/_dolfin/audit/", func(w http.ResponseWriter, r *http.Request) {
 		key := strings.TrimPrefix(r.URL.Path, "/_dolfin/audit/")
 		doc, ok := rt.receipts.get(key)
 		if !ok {

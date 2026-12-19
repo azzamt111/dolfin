@@ -229,6 +229,7 @@ element.get("user_address").onRender(() {
   <main>
     <h1>Welcome, <span id="user_name"></span></h1>
     <p>Address: <span id="user_address"></span></p>
+    <p><a href="/loans_page/demo_user">View My Loans</a></p>
   </main>
 </body>
 </html>
@@ -275,6 +276,7 @@ element.get("loan_rate").onRender(() {
     <h1>Loan Summary</h1>
     <p>Loan Amount: <span id="loan_amount"></span></p>
     <p>Loan Rate: <span id="loan_rate"></span></p>
+    <p><a href="/home_page">Back to Home</a></p>
   </main>
 </body>
 </html>

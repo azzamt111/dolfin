@@ -98,58 +98,61 @@ func ClientBridgeScriptWithConfig(cfg BridgeConfig) string {
       menu.style.display = 'none';
     }
 
-    function showFlowModal(doc) {
+    function toViewerURL(endpoint) {
+      if (endpoint.indexOf('/_dolfin/audit/') === 0) {
+        return '/_dolfin/audit/view/' + endpoint.slice('/_dolfin/audit/'.length);
+      }
+      return endpoint;
+    }
+
+    function showFlowViewerModal(endpoint, elementId) {
       var existing = document.getElementById('dolfin-audit-modal');
       if (existing) existing.remove();
 
+      var viewerUrl = toViewerURL(endpoint);
+
       var overlay = document.createElement('div');
       overlay.id = 'dolfin-audit-modal';
-      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:100000;display:flex;align-items:center;justify-content:center;padding:24px;';
+      overlay.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.75);z-index:100000;display:flex;align-items:center;justify-content:center;padding:20px;';
 
       var panel = document.createElement('div');
-      panel.style.cssText = 'background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:10px;max-width:760px;width:100%;max-height:80vh;overflow:auto;padding:20px;font-family:monospace;font-size:13px;';
+      panel.style.cssText = 'background:#0b1120;color:#e2e8f0;border:1px solid #334155;border-radius:12px;max-width:960px;width:100%;height:84vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,0.55);font-family:sans-serif;';
 
-      var title = document.createElement('h3');
-      title.textContent = 'DOL-Flow Audit (.dolf) — #' + (doc.elementId || activeElementId);
-      title.style.cssText = 'margin:0 0 8px 0;color:#38bdf8;';
-      panel.appendChild(title);
+      var bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#111827;border-bottom:1px solid #263449;';
 
-      var meta = document.createElement('div');
-      meta.textContent = 'Route: ' + (doc.route || '') + ' | Source: ' + (doc.sourceFile || '') + (doc.receiptSignature ? ' | Sig: ' + doc.receiptSignature : '');
-      meta.style.cssText = 'margin-bottom:12px;color:#94a3b8;font-size:12px;word-break:break-all;';
-      panel.appendChild(meta);
-
-      var pre = document.createElement('pre');
-      pre.textContent = JSON.stringify(doc, null, 2);
-      pre.style.cssText = 'background:#020617;padding:12px;border-radius:6px;overflow:auto;white-space:pre-wrap;';
-      panel.appendChild(pre);
+      var title = document.createElement('span');
+      title.textContent = 'DOL-Flow Visual Audit (.dolf) — #' + elementId;
+      title.style.cssText = 'color:#38bdf8;font-family:monospace;font-size:13px;font-weight:700;';
+      bar.appendChild(title);
 
       var actions = document.createElement('div');
-      actions.style.cssText = 'margin-top:12px;display:flex;gap:8px;justify-content:flex-end;';
+      actions.style.cssText = 'display:flex;gap:8px;';
 
-      var dlBtn = document.createElement('button');
-      dlBtn.type = 'button';
-      dlBtn.textContent = 'Export .dolf';
-      dlBtn.style.cssText = 'background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;';
-      dlBtn.addEventListener('click', function () {
-        var blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
-        var url = URL.createObjectURL(blob);
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = (doc.elementId || 'cell') + '.dolf';
-        a.click();
-        URL.revokeObjectURL(url);
-      });
+      var openBtn = document.createElement('a');
+      openBtn.href = viewerUrl;
+      openBtn.target = '_blank';
+      openBtn.rel = 'noopener noreferrer';
+      openBtn.textContent = 'Open Full Viewer';
+      openBtn.style.cssText = 'background:#0284c7;color:#fff;text-decoration:none;border-radius:6px;padding:5px 10px;font-size:12px;';
 
       var closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.textContent = 'Close';
-      closeBtn.style.cssText = 'background:#334155;color:#fff;border:none;border-radius:6px;padding:6px 12px;cursor:pointer;';
+      closeBtn.style.cssText = 'background:#334155;color:#fff;border:none;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;';
       closeBtn.addEventListener('click', function () { overlay.remove(); });
 
-      actions.appendChild(dlBtn);
+      actions.appendChild(openBtn);
       actions.appendChild(closeBtn);
-      panel.appendChild(actions);
+      bar.appendChild(actions);
+      panel.appendChild(bar);
+
+      var frame = document.createElement('iframe');
+      frame.src = viewerUrl;
+      frame.title = 'DOL-Flow Visual Audit';
+      frame.style.cssText = 'flex:1;width:100%;border:none;background:#0b1120;';
+      panel.appendChild(frame);
+
       overlay.appendChild(panel);
       overlay.addEventListener('click', function (ev) { if (ev.target === overlay) overlay.remove(); });
       document.body.appendChild(overlay);
@@ -158,9 +161,7 @@ func ClientBridgeScriptWithConfig(cfg BridgeConfig) string {
     auditBtn.addEventListener('click', function () {
       hideMenu();
       if (!activeEndpoint) return;
-      fetch(activeEndpoint, { headers: { 'X-Dolfin-Audit': '1' } })
-        .then(function (res) { return res.json(); })
-        .then(function (doc) { showFlowModal(doc); });
+      showFlowViewerModal(activeEndpoint, activeElementId);
     });
 
     document.addEventListener('click', hideMenu);

@@ -36,6 +36,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\nNext steps:\n  cd %s\n", args[1])
 		return 0
 
+	case "run":
+		return runApp(args[1:], stdout, stderr)
+
+	case "audit":
+		return runAudit(args[1:], stdout, stderr)
+
 	case "build":
 		return runBuild(args[1:], stdout, stderr)
 
@@ -67,6 +73,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  dolfin create <app_name>   Scaffold a new DOL-Fin application")
 	fmt.Fprintln(w, "  dolfin check [--dolf]      Validate .dol cells, schema, HTML bindings, and .dolf DAGs")
 	fmt.Fprintln(w, "  dolfin build [--no-linux]  Compile app into cmd/build/ (Go binary + HTML + Docker)")
+	fmt.Fprintln(w, "  dolfin run [--addr ...]    Run the compiled backend binary & serve paired frontend HTML")
+	fmt.Fprintln(w, "  dolfin audit <key>         Fetch and verify a live signed .dolf receipt from a running app")
 	fmt.Fprintln(w, "  dolfin enbase <command>    Manage local enbase storage (init, status)")
 	fmt.Fprintln(w, "  dolfin version             Print the dolfin version")
 	fmt.Fprintln(w, "  dolfin help                Show this help message")

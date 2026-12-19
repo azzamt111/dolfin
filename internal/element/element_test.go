@@ -150,7 +150,8 @@ func TestRenderHTMLWithAuditAnnotationsAndContextMenuBridge(t *testing.T) {
 		`data-dol-audit="/_dolfin/audit/loans_page/loan_amount">250000.00</span>`,
 		`data-dol-audit="/_dolfin/audit/login_page/login_button"`,
 		`'[Audit]'`,
-		`'Export .dolf'`,
+		`'Open Full Viewer'`,
+		`/_dolfin/audit/view/`,
 		`data-dolfin-audit-menu`,
 	} {
 		if !strings.Contains(out, want) {
